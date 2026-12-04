@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: affinity-app
+  labels:
+    app: affinity-app
+spec:
+  replicas: 4
+  selector:
+    matchLabels:
+      app: affinity-app
+  template:
+    metadata:
+      labels:
+        app: affinity-app
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:     # obligatoire
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: environment
+                operator: In
+                values: [prod, staging]
+          preferredDuringSchedulingIgnoredDuringExecution:    # préférence
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: environment
+                operator: In
+                values: [prod]
+      containers:
+      - name: nginx
+        image: nginx:1.27
+        resources:
+          requests: {cpu: 50m, memory: 32Mi}

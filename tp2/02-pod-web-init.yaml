@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web-init
+  labels:
+    app: web-init
+spec:
+  volumes:
+  - name: html
+    emptyDir: {}
+  initContainers:
+  - name: init-html
+    image: busybox:1.36
+    command:
+    - sh
+    - -c
+    - |
+      echo "Bienvenue sur l'intranet" > /data/index.html
+      exit 1
+    volumeMounts:
+    - name: html
+      mountPath: /data
+  containers:
+  - name: web
+    image: nginx:1.27
+    ports:
+    - containerPort: 80
+    volumeMounts:
+    - name: html
+      mountPath: /usr/share/nginx/html

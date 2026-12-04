@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: intranet
+  labels:
+    app: intranet
+    component: api
+spec:
+  replicas: 3
+  minReadySeconds: 5                   # un Pod doit rester Ready 5 s avant d'être compté disponible
+  progressDeadlineSeconds: 120
+  selector:
+    matchLabels:
+      app: intranet
+      component: api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1                      # au plus 1 Pod en plus pendant la mise à jour
+      maxUnavailable: 0                # jamais moins de 3 Pods disponibles
+  template:
+    metadata:
+      labels:
+        app: intranet
+        component: api
+    spec:
+      containers:
+      - name: whoami
+        image: traefik/whoami:v1.11
+        ports:
+        - containerPort: 80
+        resources:
+          requests: {cpu: 50m, memory: 32Mi}
+          limits: {cpu: 100m, memory: 64Mi}
+        readinessProbe:
+          httpGet: {path: /, port: 80}
+          initialDelaySeconds: 2
+          periodSeconds: 2
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5               # laisse kube-proxy retirer le Pod des endpoints avant l'arrêt
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: intranet
+  labels:
+    app: intranet
+    component: api
+spec:
+  type: ClusterIP
+  selector:
+    app: intranet
+    component: api
+  ports:
+  - port: 80
+    targetPort: 80

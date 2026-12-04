@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="930" viewBox="0 0 1200 930" font-family="DejaVu Sans, Arial, sans-serif" font-size="13">
+  <defs>
+    <marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d62828"/>
+    </marker>
+    <marker id="blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1d4ed8"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="930" fill="#ffffff"/>
+  <text x="600" y="24" text-anchor="middle" font-size="18" font-weight="bold">TP2 – Partie 9 : schéma réseau du portail intranet (namespace intranet)</text>
+
+  <!-- Hôte -->
+  <rect x="20" y="40" width="1160" height="80" rx="8" fill="#f3f4f6" stroke="#6b7280"/>
+  <text x="32" y="58" font-weight="bold">Poste hôte – Fedora 45, Minikube driver podman (rootless)</text>
+  <rect x="40" y="68" width="250" height="42" rx="6" fill="#fff" stroke="#374151"/>
+  <text x="165" y="86" text-anchor="middle" font-weight="bold">Navigateur Firefox</text>
+  <text x="165" y="103" text-anchor="middle">http://localhost:30080</text>
+  <rect x="380" y="68" width="520" height="42" rx="6" fill="#fff" stroke="#374151"/>
+  <text x="640" y="86" text-anchor="middle" font-weight="bold">Tunnel SSH vers le nœud tp2</text>
+  <text x="640" y="103" text-anchor="middle">ssh -L 30080:192.168.58.2:30080 docker@127.0.0.1</text>
+  <text x="930" y="86">Les IP 192.168.58.x ne sont pas</text>
+  <text x="930" y="103">joignables directement (rootless)</text>
+  <line x1="290" y1="89" x2="376" y2="89" stroke="#d62828" stroke-width="3" marker-end="url(#red)"/>
+  <text x="333" y="82" text-anchor="middle" fill="#d62828" font-weight="bold">①</text>
+
+  <!-- Réseau podman -->
+  <rect x="20" y="140" width="1160" height="470" rx="8" fill="#fbfbf7" stroke="#9ca3af" stroke-dasharray="6 4"/>
+  <text x="345" y="158" fill="#4b5563">Réseau podman « tp2 » : 192.168.58.0/24 – CNI kindnet (routes 10.244.0.0/24 ↔ 10.244.1.0/24 entre nœuds)</text>
+
+  <!-- Nœud tp2 -->
+  <rect x="40" y="170" width="540" height="425" rx="8" fill="#eef6ff" stroke="#1e40af" stroke-width="2"/>
+  <text x="52" y="192" font-weight="bold" font-size="15">Nœud tp2 (control-plane)</text>
+  <text x="52" y="210">IP 192.168.58.2 – podCIDR 10.244.0.0/24</text>
+
+  <rect x="60" y="222" width="500" height="70" rx="6" fill="#fff4e5" stroke="#c2410c"/>
+  <text x="310" y="242" text-anchor="middle" font-weight="bold">kube-proxy (iptables) – NodePort :30080</text>
+  <text x="310" y="260" text-anchor="middle">KUBE-NODEPORTS → KUBE-EXT/KUBE-SVC (portal) → KUBE-SEP</text>
+  <text x="310" y="278" text-anchor="middle">choix aléatoire d'un endpoint (statistic 0.5) + DNAT</text>
+
+  <!-- pods tp2 -->
+  <rect x="60" y="350" width="160" height="80" rx="6" fill="#dcfce7" stroke="#15803d" stroke-width="2"/>
+  <text x="140" y="370" text-anchor="middle" font-weight="bold">Pod portal</text>
+  <text x="140" y="387" text-anchor="middle">…-65c9r</text>
+  <text x="140" y="404" text-anchor="middle">10.244.0.20:80</text>
+  <text x="140" y="421" text-anchor="middle" font-size="11">init + nginx:1.27</text>
+
+  <rect x="230" y="350" width="160" height="80" rx="6" fill="#ede9fe" stroke="#6d28d9"/>
+  <text x="310" y="370" text-anchor="middle" font-weight="bold">Pod api</text>
+  <text x="310" y="387" text-anchor="middle">…-lph6f</text>
+  <text x="310" y="404" text-anchor="middle">10.244.0.22:80</text>
+  <text x="310" y="421" text-anchor="middle" font-size="11">whoami:v1.11</text>
+
+  <rect x="400" y="350" width="160" height="80" rx="6" fill="#ede9fe" stroke="#6d28d9"/>
+  <text x="480" y="370" text-anchor="middle" font-weight="bold">Pod api</text>
+  <text x="480" y="387" text-anchor="middle">…-x725h</text>
+  <text x="480" y="404" text-anchor="middle">10.244.0.23:80</text>
+  <text x="480" y="421" text-anchor="middle" font-size="11">whoami:v1.11</text>
+
+  <rect x="60" y="450" width="500" height="50" rx="6" fill="#f9fafb" stroke="#9ca3af"/>
+  <text x="310" y="470" text-anchor="middle">CoreDNS (Service kube-dns 10.96.0.10, namespace kube-system)</text>
+  <text x="310" y="488" text-anchor="middle" font-size="12">résout api, files → api.intranet.svc.cluster.local → ClusterIP</text>
+
+  <!-- Nœud tp2-m02 -->
+  <rect x="620" y="170" width="540" height="425" rx="8" fill="#eef6ff" stroke="#1e40af" stroke-width="2"/>
+  <text x="632" y="192" font-weight="bold" font-size="15">Nœud tp2-m02 (worker) – label role=storage</text>
+  <text x="632" y="210">IP 192.168.58.3 – podCIDR 10.244.1.0/24</text>
+
+  <rect x="640" y="222" width="500" height="70" rx="6" fill="#fff4e5" stroke="#c2410c"/>
+  <text x="890" y="242" text-anchor="middle" font-weight="bold">kube-proxy (iptables) – NodePort :30080</text>
+  <text x="890" y="260" text-anchor="middle">mêmes règles sur chaque nœud : le portail est aussi</text>
+  <text x="890" y="278" text-anchor="middle">joignable via 192.168.58.3:30080</text>
+
+  <rect x="640" y="350" width="160" height="80" rx="6" fill="#dcfce7" stroke="#15803d" stroke-width="2"/>
+  <text x="720" y="370" text-anchor="middle" font-weight="bold">Pod portal</text>
+  <text x="720" y="387" text-anchor="middle">…-67srm</text>
+  <text x="720" y="404" text-anchor="middle">10.244.1.30:80</text>
+  <text x="720" y="421" text-anchor="middle" font-size="11">init + nginx:1.27</text>
+
+  <rect x="810" y="350" width="160" height="80" rx="6" fill="#ede9fe" stroke="#6d28d9"/>
+  <text x="890" y="370" text-anchor="middle" font-weight="bold">Pod api</text>
+  <text x="890" y="387" text-anchor="middle">…-g4tn9</text>
+  <text x="890" y="404" text-anchor="middle">10.244.1.34:80</text>
+  <text x="890" y="421" text-anchor="middle" font-size="11">whoami:v1.11</text>
+
+  <rect x="980" y="350" width="160" height="80" rx="6" fill="#fef9c3" stroke="#a16207"/>
+  <text x="1060" y="370" text-anchor="middle" font-weight="bold">Pod files</text>
+  <text x="1060" y="387" text-anchor="middle">…-9jld6</text>
+  <text x="1060" y="404" text-anchor="middle">10.244.1.37:80</text>
+  <text x="1060" y="421" text-anchor="middle" font-size="11">nginx:1.27</text>
+
+  <rect x="900" y="450" width="240" height="66" rx="6" fill="#fefce8" stroke="#a16207" stroke-dasharray="4 3"/>
+  <text x="1020" y="469" text-anchor="middle">PVC pvc-files → PV pv-intranet-files</text>
+  <text x="1020" y="486" text-anchor="middle">hostPath /tmp/intranet-files</text>
+  <text x="1020" y="503" text-anchor="middle">(pra.txt) – nodeAffinity role=storage</text>
+  <line x1="1060" y1="430" x2="1060" y2="448" stroke="#a16207" stroke-width="2"/>
+
+  <!-- Chemin de la requête navigateur -->
+  <path d="M640,110 L640,128 L330,128 L330,220" fill="none" stroke="#d62828" stroke-width="3" marker-end="url(#red)"/>
+  <text x="340" y="190" fill="#d62828" font-weight="bold">② 192.168.58.2:30080</text>
+  <text x="80" y="316" fill="#d62828" font-weight="bold">③ DNAT</text>
+  <line x1="140" y1="292" x2="140" y2="346" stroke="#d62828" stroke-width="3" marker-end="url(#red)"/>
+  <text x="150" y="325" fill="#d62828">④a → 10.244.0.20:80 (même nœud)</text>
+  <path d="M560,282 L600,282 L600,320 L720,320 L720,346" fill="none" stroke="#d62828" stroke-width="3" marker-end="url(#red)"/>
+  <text x="612" y="314" fill="#d62828">④b → 10.244.1.30:80 via le réseau des nœuds (+ SNAT)</text>
+
+  <!-- Services -->
+  <rect x="20" y="625" width="1160" height="150" rx="8" fill="#fdf2f8" stroke="#be185d"/>
+  <text x="32" y="645" font-weight="bold">Services du namespace intranet : IP virtuelles (aucune interface), traduites par kube-proxy sur chaque nœud</text>
+
+  <rect x="40" y="655" width="360" height="110" rx="6" fill="#fff" stroke="#be185d"/>
+  <text x="220" y="675" text-anchor="middle" font-weight="bold">Service portal – NodePort</text>
+  <text x="220" y="694" text-anchor="middle">ClusterIP 10.103.47.88:80</text>
+  <text x="220" y="712" text-anchor="middle">nodePort 30080 sur tous les nœuds</text>
+  <text x="220" y="730" text-anchor="middle">endpoints : 10.244.0.20, 10.244.1.30</text>
+  <text x="220" y="750" text-anchor="middle" font-size="11">sélecteur app=intranet, component=portal</text>
+
+  <rect x="420" y="655" width="360" height="110" rx="6" fill="#fff" stroke="#be185d"/>
+  <text x="600" y="675" text-anchor="middle" font-weight="bold">Service api – ClusterIP</text>
+  <text x="600" y="694" text-anchor="middle">10.105.142.224:80</text>
+  <text x="600" y="712" text-anchor="middle">endpoints : 10.244.0.22, 10.244.0.23,</text>
+  <text x="600" y="730" text-anchor="middle">10.244.1.34 (statistic 1/3, 1/2, 1)</text>
+  <text x="600" y="750" text-anchor="middle" font-size="11">sélecteur app=intranet, component=api</text>
+
+  <rect x="800" y="655" width="360" height="110" rx="6" fill="#fff" stroke="#be185d"/>
+  <text x="980" y="675" text-anchor="middle" font-weight="bold">Service files – ClusterIP</text>
+  <text x="980" y="694" text-anchor="middle">10.107.77.107:80</text>
+  <text x="980" y="712" text-anchor="middle">endpoint : 10.244.1.37</text>
+  <text x="980" y="730" text-anchor="middle">(Pod unique sur le nœud role=storage)</text>
+  <text x="980" y="750" text-anchor="middle" font-size="11">sélecteur app=intranet, component=files</text>
+
+  <!-- Flux internes -->
+  <path d="M710,430 C700,540 620,580 600,652" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#blue)"/>
+  <path d="M770,430 C800,540 960,580 980,652" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#blue)"/>
+  <text x="640" y="560" fill="#1d4ed8">curl http://api</text>
+  <text x="885" y="560" fill="#1d4ed8">curl http://files/pra.txt</text>
+
+  <!-- Légende -->
+  <text x="32" y="800" font-weight="bold">Légende</text>
+  <line x1="40" y1="820" x2="100" y2="820" stroke="#d62828" stroke-width="3" marker-end="url(#red)"/>
+  <text x="110" y="824">Requête navigateur → NodePort → Pod portal : ① localhost:30080 → tunnel SSH ; ② arrivée sur 192.168.58.2:30080 ;</text>
+  <text x="110" y="842">③ kube-proxy choisit un endpoint du Service portal et fait un DNAT ; ④a Pod portal local, ou ④b Pod portal de l'autre nœud</text>
+  <text x="110" y="860">(routé par kindnet, avec SNAT/masquerade). La réponse revient par le même chemin (conntrack).</text>
+  <line x1="40" y1="890" x2="100" y2="890" stroke="#1d4ed8" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#blue)"/>
+  <text x="110" y="894">Appels internes depuis un Pod portal : nom DNS (CoreDNS) → ClusterIP du Service → DNAT vers un Pod api ou files (validation 3).</text>
+</svg>

@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: portal-rs
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: portal-rs
+  template:
+    metadata:
+      labels:
+        app: portal-rs
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.27
+        ports:
+        - containerPort: 80

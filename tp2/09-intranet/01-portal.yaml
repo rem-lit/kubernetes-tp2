@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: portal
+  namespace: intranet
+  labels:
+    app: intranet
+    component: portal
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: intranet
+      component: portal
+  template:
+    metadata:
+      labels:
+        app: intranet
+        component: portal
+    spec:
+      initContainers:
+      - name: generate-index           # génère la page d'accueil puis se termine
+        image: busybox:1.36
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        command:
+        - sh
+        - -c
+        - |
+          cat > /html/index.html <<HTML
+          <!DOCTYPE html>
+          <html><head><meta charset="utf-8"><title>Portail intranet</title></head>
+          <body>
+            <h1>Portail intranet</h1>
+            <p>Page générée par l'init container le $(date '+%d/%m/%Y à %H:%M:%S')</p>
+            <p>Servie par le Pod <b>$POD_NAME</b> sur le nœud <b>$NODE_NAME</b></p>
+            <ul><li>API : http://api</li><li>Documents : http://files/pra.txt</li></ul>
+          </body></html>
+          HTML
+        volumeMounts:
+        - name: html
+          mountPath: /html
+      containers:
+      - name: nginx
+        image: nginx:1.27
+        ports:
+        - containerPort: 80
+        resources:
+          requests: {cpu: 50m, memory: 32Mi}
+          limits: {cpu: 200m, memory: 128Mi}
+        readinessProbe:
+          httpGet: {path: /, port: 80}
+          periodSeconds: 5
+        volumeMounts:
+        - name: html
+          mountPath: /usr/share/nginx/html
+      volumes:
+      - name: html
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: portal
+  namespace: intranet
+  labels:
+    app: intranet
+    component: portal
+spec:
+  type: NodePort
+  selector:
+    app: intranet
+    component: portal
+  ports:
+  - port: 80
+    targetPort: 80
+    nodePort: 30080
