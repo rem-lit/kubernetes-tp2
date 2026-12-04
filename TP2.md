@@ -1,6 +1,7 @@
 # TP 2 – Partie 1 : Pods, Deployments, Services, Volumes et Scheduling
 
 **Date :** 02/12/2026
+
 **Environnement :** Fedora 45, Minikube v1.39.0, driver Podman (mode rootless), runtime containerd
 
 **Dépôt Git (manifests YAML, captures, rapport) :** <https://github.com/rem-lit/kubernetes-tp2>
@@ -68,39 +69,15 @@ minikube ssh -p tp2 -n tp2-m02 -- systemctl status kubelet --no-pager
 
 **Associez chaque Pod de `kube-system` à un composant vu en cours.**
 
-| Pod | Composant | Rôle | Nœud(s) |
-|---|---|---|---|
-| `kube-apiserver-tp2` | API server (control plane) | point d'entrée unique du cluster : toutes les requêtes (kubectl, composants) passent par lui | `tp2` |
-| `etcd-tp2` | etcd (control plane) | base clé-valeur qui stocke tout l'état du cluster | `tp2` |
-| `kube-scheduler-tp2` | Scheduler (control plane) | choisit le nœud sur lequel placer chaque nouveau Pod | `tp2` |
-| `kube-controller-manager-tp2` | Controller Manager (control plane) | exécute les boucles de contrôle (ReplicaSet, Deployment, nœuds…) | `tp2` |
-| `coredns-…` | DNS du cluster | résout les noms des Services (`<service>.<namespace>.svc.cluster.local`) | `tp2` |
-| `kube-proxy-…` (×2) | kube-proxy (nœud) | programme sur chaque nœud les règles réseau qui redirigent le trafic des Services vers les Pods | un par nœud |
-| `kindnet-…` (×2) | Plugin réseau (CNI) | réseau des Pods (voir question suivante) | un par nœud |
-| `storage-provisioner` | Addon Minikube | crée automatiquement les volumes persistants demandés (PVC) | `tp2` |
-
-Les 4 composants du control plane portent le suffixe `-tp2` : ce sont des **Pods statiques**, lancés directement par le kubelet du nœud `tp2` à partir des fichiers de `/etc/kubernetes/manifests/` (`etcd.yaml`, `kube-apiserver.yaml`, `kube-controller-manager.yaml`, `kube-scheduler.yaml`). Ils tournent tous sur le control plane. Ils utilisent aussi le réseau de l'hôte (`hostNetwork`), d'où leur IP `192.168.58.x` (celle du nœud) au lieu d'une IP en `10.244.x.x` comme `coredns`.
+kube-apiserver-tp2 est l'API server, etcd-tp2 la base qui stocke l'état du cluster, kube-scheduler-tp2 le scheduler et kube-controller-manager-tp2 le controller manager : ce sont les composants du control plane et ils tournent tous sur le nœud tp2. Ensuite coredns est le DNS du cluster, les kube-proxy (un par nœud) gèrent les règles réseau des Services, les kindnet sont le plugin réseau (CNI) et storage-provisioner est l'addon de Minikube qui crée les volumes.
 
 **Quel Pod de `kube-system` correspond au plugin réseau (CNI) ? Pourquoi tourne-t-il sur chaque nœud, comme `kube-proxy` ?**
 
-Le CNI est **kindnet** (`kindnet-gsvn7` sur `tp2-m02`, `kindnet-kdvbw` sur `tp2`), le plugin réseau par défaut de Minikube en multi-nœuds.
-
-Il tourne sur chaque nœud parce que le réseau des Pods se configure **localement sur chaque machine** : c'est lui qui, sur son nœud, branche chaque nouveau Pod au réseau (interface, IP prise dans le podCIDR du nœud) et ajoute les routes vers le podCIDR des autres nœuds (pour aller en `10.244.1.0/24`, passer par `192.168.58.3`). Sans lui, un nœud ne saurait pas joindre les Pods de l'autre. `kube-proxy` est dans le même cas : il écrit les règles des Services dans le noyau de *son* nœud.
-
-Les deux sont déployés par un **DaemonSet**, un contrôleur qui garantit exactement un Pod par nœud. Un nouveau nœud reçoit donc automatiquement son `kindnet` et son `kube-proxy`, comme l'a montré `tp2-m02`, dont les deux Pods ont été créés à son arrivée (âge `2m47s` contre `10m`).
-
-```
-$ kubectl get daemonsets -n kube-system
-NAME         DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR            AGE
-kindnet      2         2         2       2            2           <none>                   10m
-kube-proxy   2         2         2       2            2           kubernetes.io/os=linux   10m
-```
+C'est kindnet, avec un Pod kindnet sur chacun des deux nœuds. Il tourne partout comme kube-proxy parce que c'est lui qui branche les Pods de son nœud au réseau et ajoute les routes vers les autres nœuds, et les deux sont déployés par un DaemonSet qui place un Pod sur chaque nœud.
 
 **Le kubelet apparaît-il comme un Pod ? Vérifiez-le directement sur un nœud.**
 
-Non. Aucun Pod `kubelet` n'apparaît dans `kube-system`. Sur le nœud `tp2-m02`, le kubelet est un **service systemd** (`kubelet.service`, `active (running)`), qui exécute directement le binaire `/var/lib/minikube/binaries/v1.37.0/kubelet`.
-
-C'est logique : le kubelet est l'agent qui **lance les Pods** sur le nœud, en dialoguant avec le runtime (containerd). Il ne peut pas être lui-même un Pod, puisqu'il faut qu'il tourne avant tout Pod. C'est même lui qui démarre les Pods statiques du control plane (API server, etcd…) : sans kubelet, il n'y aurait pas de cluster du tout.
+Non, je n'ai trouvé aucun Pod kubelet dans kube-system : sur tp2-m02, le kubelet est un service systemd (kubelet.service) qui tourne directement sur le nœud. C'est logique puisque c'est lui qui lance les Pods, il doit donc tourner avant eux.
 
 ### Exercice 0.2 – Namespace de travail
 
@@ -127,19 +104,7 @@ Le namespace `tp2` est créé de manière déclarative, puis défini comme names
 
 **Où est stockée cette information ?**
 
-Dans le fichier **kubeconfig** de l'utilisateur, `~/.kube/config`, côté client et non dans le cluster. Ce fichier contient trois listes (`clusters`, `users`, `contexts`) et le `current-context`. Un **contexte** associe un cluster, un utilisateur et un namespace. `set-context --current --namespace=tp2` a ajouté le champ `namespace: tp2` au contexte `tp2` (extrait simplifié, sans le bloc `extensions` ajouté par Minikube) :
-
-```yaml
-contexts:
-- context:
-    cluster: tp2
-    namespace: tp2
-    user: tp2
-  name: tp2
-current-context: tp2
-```
-
-Conséquence : ce réglage ne concerne que ce poste et cet utilisateur. Un autre administrateur connecté au même cluster garde son propre namespace par défaut. Le namespace lui-même, en revanche, est un objet du cluster, stocké dans etcd.
+C'est stocké dans mon fichier kubeconfig (~/.kube/config), dans le contexte tp2 auquel un champ namespace: tp2 a été ajouté. Ce réglage est donc local à mon poste, il n'est pas enregistré dans le cluster.
 
 ---
 
@@ -273,29 +238,15 @@ kubectl get pod web --show-labels
 
 **Quelle est la différence de comportement entre les deux approches ?**
 
-| | Impératif (`create`) | Déclaratif (`apply`) |
-|---|---|---|
-| Principe | on donne un **ordre** : « crée cet objet » | on décrit un **état voulu** : « cet objet doit ressembler à ce fichier » |
-| Objet absent | `created` | `created` |
-| Objet déjà présent, identique | erreur `AlreadyExists` | `unchanged` |
-| Objet présent, fichier modifié | erreur `AlreadyExists`, il faut supprimer/recréer ou utiliser une autre commande | `configured` : seule la différence est appliquée |
-
-`apply` est **idempotent** : on peut le relancer autant de fois que l'on veut, le résultat est toujours le même. Pour comparer, il mémorise la dernière configuration appliquée dans l'annotation `kubectl.kubernetes.io/last-applied-configuration` du Pod.
+Avec create je donne un ordre, donc si l'objet existe déjà j'obtiens une erreur AlreadyExists, alors qu'avec apply je décris l'état voulu et kubectl crée l'objet, le met à jour (configured) ou ne fait rien (unchanged). Apply est donc idempotent, je peux le relancer autant de fois que je veux.
 
 **Pourquoi l'approche déclarative est-elle recommandée en production ?**
 
-- **Idempotence** : la même commande fonctionne pour créer et pour mettre à jour. On peut la rejouer sans risque, ce qui la rend facile à automatiser (scripts, pipelines CI/CD).
-- **Source de vérité** : le fichier décrit l'état exact attendu. Ce qui tourne dans le cluster correspond à ce qui est écrit, et non à une suite de commandes tapées à la main dont personne ne garde la trace.
-- **Mises à jour sans interruption** : `apply` modifie l'objet existant au lieu de le supprimer et le recréer (cf. ajout du label sans redémarrage du Pod).
-- **Reproductibilité** : les mêmes fichiers permettent de reconstruire le même environnement sur un autre cluster (recette, production, plan de reprise).
+Les fichiers deviennent la source de vérité de ce qui tourne, et on peut rejouer la même commande sans risque pour créer ou mettre à jour. C'est donc plus facile à automatiser et à reproduire sur un autre cluster que des commandes tapées à la main.
 
 **Quel est l'intérêt de versionner ces fichiers dans Git ?**
 
-- **Historique et traçabilité** : chaque modification de l'infrastructure est un commit, avec son auteur, sa date et son message.
-- **Retour arrière** : en cas de problème, on revient à une version précédente du fichier et on la réapplique.
-- **Relecture** : les changements passent par une *merge request* et sont validés avant d'arriver en production.
-- **Reconstruction** : après une perte de cluster, le dépôt suffit à tout redéployer.
-- **GitOps** : un outil (Argo CD, Flux) peut appliquer automatiquement le contenu du dépôt au cluster. Git devient alors la seule source de vérité.
+Ça donne un historique de chaque changement (qui, quand, pourquoi) et ça permet de revenir à une version précédente en cas de problème. Ça permet aussi de faire relire les changements et de tout redéployer à partir du dépôt, voire de faire du GitOps avec Argo CD ou Flux.
 
 ---
 
@@ -386,21 +337,19 @@ kubectl logs web-sidecar -c writer
 
 **Pourquoi voit-on le port 80 en écoute depuis `writer`, alors que nginx tourne dans un autre conteneur ?**
 
-Parce que tous les conteneurs d'un Pod partagent **le même namespace réseau** (mêmes interfaces, même IP, même table de ports). À la création du Pod, Kubernetes démarre d'abord un conteneur « sandbox » (*pause*) qui détient ce namespace réseau. Les conteneurs `web` et `writer` y sont ensuite rattachés. Les processus restent séparés (busybox ne voit pas le processus nginx), mais `netstat` liste les sockets du namespace réseau, qui est commun : le port 80 ouvert par nginx y apparaît. C'est aussi pour ça que `writer` joint nginx par `localhost`.
+Parce que tous les conteneurs d'un Pod partagent le même namespace réseau, donc la même IP et les mêmes ports. Le port 80 ouvert par nginx est donc visible depuis writer, qui peut d'ailleurs joindre nginx par localhost.
 
 **Combien d'adresses IP possède ce Pod ? Comparez avec l'IP indiquée par Kubernetes.**
 
-**Une seule** : `10.244.1.4`, sur `eth0`, en plus de la boucle locale `127.0.0.1`. C'est exactement l'IP affichée par `kubectl get pod -o wide`. L'IP appartient **au Pod**, pas à chaque conteneur : `web` et `writer` voient la même. Elle est prise dans le podCIDR du nœud `tp2-m02` (`10.244.1.0/24`).
+Le Pod n'a qu'une seule IP, 10.244.1.4 sur eth0 (en plus de 127.0.0.1), et c'est la même que celle affichée par kubectl get pod -o wide. L'IP appartient au Pod et pas à chacun de ses conteneurs.
 
 **Que se passe-t-il si deux conteneurs d'un même Pod veulent écouter sur le même port ?**
 
-Comme ils partagent la même pile réseau, c'est comme deux processus sur une même machine : le premier obtient le port, le second échoue au démarrage avec une erreur `bind: Address already in use`. Son conteneur s'arrête, le kubelet le redémarre en boucle, et le Pod passe en **`CrashLoopBackOff`** (`READY 1/2`). Les conteneurs d'un même Pod doivent donc se répartir les ports.
+Le deuxième conteneur n'arrive pas à ouvrir le port (Address already in use), il plante et le Pod passe en CrashLoopBackOff. Les conteneurs d'un même Pod doivent donc utiliser des ports différents.
 
 **Que se passe-t-il si vous voulez 5 nginx mais 1 seul writer ? Qu'en déduisez-vous sur la « règle d'or » vue en cours ?**
 
-C'est impossible avec ce Pod. Le **Pod est la plus petite unité** que Kubernetes déploie et met à l'échelle : on ne peut pas multiplier un seul de ses conteneurs. Passer à 5 réplicas (via un Deployment) donnerait 5 Pods, donc **5 nginx et 5 writers**.
-
-La règle d'or : **on ne regroupe dans un même Pod que des conteneurs étroitement liés**, qui doivent naître, mourir, être placés sur le même nœud et être mis à l'échelle **ensemble**, comme un sidecar qui sert uniquement son conteneur principal (logs, proxy, synchronisation de fichiers). Sinon, chaque composant va dans **son propre Pod**, géré par son propre Deployment. Pour 5 nginx et 1 writer, il faudrait deux Deployments (`replicas: 5` et `replicas: 1`) qui partagent les fichiers par un volume persistant accessible par plusieurs Pods, et non plus par un `emptyDir`.
+Ce n'est pas possible, car on met à l'échelle des Pods entiers : 5 replicas donneraient 5 nginx et 5 writers. J'en déduis la règle d'or : on ne met dans un même Pod que des conteneurs qui doivent vivre et être mis à l'échelle ensemble, sinon chacun a son propre Pod et son propre Deployment.
 
 ### Exercice 2.2 – Init container
 
@@ -522,27 +471,15 @@ Events:
 
 **Quels statuts successifs avez-vous observés dans les deux cas ?**
 
-| Cas 1 : l'init réussit | Cas 2 : l'init échoue |
-|---|---|
-| `Init:0/1` | `Pending` (le Pod est accepté, en attente de placement et de démarrage) |
-| `PodInitializing` | `Init:0/1` (l'init tourne) |
-| `Running` | `Init:Error` (l'init s'est terminé avec le code 1) |
-| | `Init:0/1` (relancé une 1re fois, `RESTARTS 1`) |
-| | `Init:Error` |
-| | `Init:CrashLoopBackOff` (le kubelet attend avant de réessayer) |
-| | `Init:0/1` → `Init:Error`… (en boucle, avec un délai croissant) |
-
-Dans le cas 1, le Pod passe à `Running` en environ 7 secondes. Dans le cas 2, il ne quitte jamais la phase d'initialisation.
+Quand l'init réussit, j'ai vu Init:0/1, puis PodInitializing, puis Running. Quand il échoue, le Pod passe de Init:0/1 à Init:Error puis à Init:CrashLoopBackOff, et ça tourne en boucle avec un délai de plus en plus long.
 
 **Le container nginx a-t-il démarré lorsque l'init container échoue ?**
 
-**Non.** Le `describe` montre le conteneur `web` en `State: Waiting`, `Reason: PodInitializing`, avec un `Restart Count` à **0** : il n'a jamais été lancé. Le `READY` reste à `0/1` dans tous les états observés. Un init container est un **prérequis bloquant** : tant qu'il ne s'est pas terminé avec succès (code 0), les conteneurs principaux ne démarrent pas. Avec `restartPolicy: Always`, la valeur par défaut, Kubernetes relance l'init container indéfiniment, avec un délai croissant (*back-off*), jusqu'à 5 minutes entre deux tentatives.
+Non, le conteneur web reste en Waiting (PodInitializing) avec 0 redémarrage et le Pod reste à 0/1. Les conteneurs principaux ne démarrent que quand tous les init containers ont réussi.
 
 **Citez deux cas d'usage d'un init container en contexte infra.**
 
-- **Attendre une dépendance** avant de démarrer l'application, par exemple boucler jusqu'à ce que la base de données ou l'API interne réponde (`until nc -z db 5432; do sleep 2; done`). On évite ainsi que l'application plante au démarrage parce qu'un service n'est pas encore prêt.
-- **Préparer des fichiers ou la configuration** : générer un fichier de configuration à partir de variables, télécharger du contenu (documents, certificats) dans un volume partagé, ou faire un `git clone` du site à servir, comme dans cet exercice avec la page d'accueil.
-- Autres exemples : **appliquer des migrations de schéma** de base de données avant de lancer une nouvelle version, **corriger les permissions** d'un volume (`chown`) avant qu'une application non-root l'utilise.
+On peut s'en servir pour attendre qu'une dépendance soit prête, par exemple boucler jusqu'à ce que la base de données réponde avant de lancer l'appli. On peut aussi préparer des fichiers ou une configuration dans un volume partagé avant le démarrage, comme la page d'accueil générée dans cet exercice.
 
 ---
 
@@ -606,20 +543,11 @@ Le sélecteur `app in (portal,monitoring)` cible exactement les 4 Pods de l'exer
 
 **Lesquelles de vos requêtes sont *equality-based* et lesquelles sont *set-based* ?**
 
-| Requête | Sélecteur | Type |
-|---|---|---|
-| 1. portal en prod | `app=portal,env=prod` | **equality-based** (opérateurs `=`, `==`, `!=`) |
-| 2. dev ou qa | `env in (dev,qa)` | **set-based** (`in`) |
-| 3. pas frontend | `tier notin (frontend)` | **set-based** (`notin`) |
-| 4. colonnes par label | `-L app,env,tier` | aucun : ce n'est pas un sélecteur, juste un affichage |
-
-Les sélecteurs *equality-based* comparent un label à **une** valeur. Les *set-based* comparent un label à un **ensemble** de valeurs (`in`, `notin`) ou testent sa simple présence (`tier`) ou absence (`!tier`). Les deux types se combinent avec la virgule, qui est un ET. Il n'existe pas de OU entre deux labels différents.
-
-La requête 3 aurait aussi pu s'écrire en *equality-based* (`tier!=frontend`), avec le même piège : les Pods sans label `tier` sont inclus.
+La requête app=portal,env=prod est equality-based, alors que env in (dev,qa) et tier notin (frontend) sont set-based. L'option -L n'est pas un sélecteur, elle sert juste à afficher des colonnes.
 
 **Pourquoi faut-il une option particulière pour modifier un label existant ?**
 
-C'est une **sécurité**. Les labels ne sont pas décoratifs : les Services, ReplicaSets et Deployments s'en servent pour **sélectionner leurs Pods**. Modifier un label existant peut donc faire sortir un Pod d'un Service, qui ne lui enverra plus de trafic, ou du périmètre de son ReplicaSet, qui le remplacera par un nouveau Pod (cf. exercice 3.2). En exigeant `--overwrite`, kubectl évite d'écraser un label par erreur, par exemple une faute de frappe dans un script : on ne peut **ajouter** un label librement, mais pour **modifier** une valeur existante, il faut l'avoir explicitement voulu.
+Les labels servent aux Services et aux ReplicaSets pour retrouver leurs Pods, donc en changer un par erreur peut faire sortir un Pod d'un Service ou de son ReplicaSet. Avec --overwrite, kubectl m'oblige à confirmer que je veux vraiment changer la valeur.
 
 ### Exercice 3.2 – ReplicaSet et self-healing
 
@@ -740,32 +668,15 @@ Le namespace `tp2` ne contient plus aucun Pod. La commande a pris 30 secondes à
 
 **Expliquez chaque comportement observé en vous appuyant sur la notion de boucle de contrôle (Controller Manager).**
 
-Le `kube-controller-manager` exécute en continu des **boucles de contrôle** : chaque contrôleur **observe** l'état réel du cluster via l'API server, le **compare** à l'état désiré, puis **agit** pour réduire l'écart, et ainsi de suite. Pour un ReplicaSet, l'état désiré est « exactement `replicas` Pods qui correspondent au sélecteur `app=portal-rs` ». Le contrôleur ne retient pas « mes 3 Pods » : à chaque passage, il **recompte** les Pods qui correspondent au sélecteur.
-
-| Expérience | État réel observé | Écart avec l'état désiré (3) | Action du contrôleur |
-|---|---|---|---|
-| 1. Suppression d'un Pod | 2 Pods `app=portal-rs` | il en manque 1 | **crée** un Pod à partir du template (`vhsbd`) |
-| 2. Pod `intrus` avec le même label | 4 Pods `app=portal-rs` (l'intrus est sans propriétaire, le RS l'**adopte**) | 1 en trop | **supprime** un Pod. Il choisit en priorité un Pod pas encore prêt ou le plus récent : `intrus` (`Deleted pod: intrus`) |
-| 3. Retrait du label d'un Pod | 2 Pods `app=portal-rs` (`jbczc` ne correspond plus, le RS le **libère**) | il en manque 1 | **crée** un Pod (`gsp67`) |
-
-C'est le **self-healing** : on ne dit jamais au ReplicaSet « recrée ce Pod » ou « supprime l'intrus ». Il converge seul vers l'état désiré, quelle que soit la cause de l'écart (panne, suppression manuelle, erreur humaine).
+Le controller manager compare en boucle l'état réel (les Pods qui ont le label app=portal-rs) à l'état voulu (3 replicas) et corrige l'écart. Quand j'ai supprimé un Pod il en a recréé un, quand j'ai ajouté le Pod intrus il en a supprimé un, et quand j'ai retiré le label d'un Pod il en a recréé un autre.
 
 **Que devient le Pod dont vous avez retiré le label ? En quoi est-ce utile pour analyser un Pod défaillant sans impacter la production ?**
 
-Le Pod `portal-rs-jbczc` **continue de tourner** normalement, mais il devient **orphelin** : le ReplicaSet l'a libéré (plus d'`ownerReferences`). Plus aucun contrôleur ne le gère : il ne sera ni recréé s'il tombe, ni supprimé avec le ReplicaSet. Il faudra le supprimer à la main.
-
-C'est une technique de **quarantaine** très utile en production. Quand un Pod se comporte mal :
-
-- on retire (ou modifie) le label qui le rattache à son ReplicaSet **et** à son Service ;
-- le ReplicaSet crée aussitôt un remplaçant sain : le **nombre de réplicas en service ne baisse pas** ;
-- le Service cesse de lui envoyer du trafic, puisqu'il ne correspond plus à son sélecteur : **les utilisateurs ne sont plus impactés** ;
-- le Pod défaillant reste vivant, avec ses processus, sa mémoire, ses fichiers et ses logs : on peut l'analyser à loisir (`kubectl exec`, `logs`, `describe`), ce qu'un simple `delete` aurait rendu impossible.
+Le Pod continue de tourner mais il n'est plus géré par le ReplicaSet, qui l'a remplacé par un nouveau, et il ne reçoit plus le trafic du Service. Je peux donc l'isoler pour l'analyser (logs, exec) sans que la production soit impactée.
 
 **Pourquoi ne crée-t-on presque jamais de ReplicaSet directement ?**
 
-Parce que le **Deployment** fait la même chose et plus encore. Un ReplicaSet sait seulement maintenir un **nombre** de Pods identiques. Si on modifie son template (nouvelle version d'image), il ne touche pas aux Pods existants : seuls les Pods recréés plus tard utiliseraient la nouvelle version. Il faudrait les supprimer à la main, avec une coupure de service.
-
-Le Deployment **pilote des ReplicaSets** à notre place. À chaque changement de template, il crée un nouveau ReplicaSet et fait basculer progressivement les Pods de l'ancien vers le nouveau (**rolling update**, sans interruption). Il garde aussi les anciens ReplicaSets pour permettre un **rollback**, et conserve un historique des versions. On décrit donc l'application dans un Deployment, et on laisse Kubernetes gérer les ReplicaSets, comme on l'a vu au TP1 (`nginx-deployment-8648945fd5`).
+Un ReplicaSet sait seulement maintenir un nombre de Pods, il ne met pas à jour les Pods existants quand on change l'image. On passe donc par un Deployment, qui gère les ReplicaSets pour nous avec les rolling updates et les rollbacks.
 
 ---
 
@@ -877,22 +788,11 @@ deployment.apps/api annotated
 
 **Que signifient `maxSurge: 1` et `maxUnavailable: 0` concrètement pour 4 replicas ?**
 
-Ces deux paramètres encadrent le nombre de Pods **pendant une mise à jour** :
-
-- `maxSurge: 1` : au plus **1 Pod en plus** du nombre voulu, soit **5 Pods maximum** en même temps (4 + 1) ;
-- `maxUnavailable: 0` : **aucun** Pod ne peut manquer, il y a toujours **au moins 4 Pods prêts**.
-
-Concrètement, le Deployment ne peut pas commencer par supprimer un ancien Pod, puisque ce serait passer à 3. Il doit d'abord créer **un** nouveau Pod (5 au total), attendre qu'il soit **Ready** (readinessProbe OK), puis seulement supprimer **un** ancien, et recommencer 4 fois. La mise à jour est plus lente, mais la capacité de service ne baisse **jamais**. En contrepartie, le cluster doit avoir de quoi héberger un Pod supplémentaire pendant l'opération.
+Pendant la mise à jour il peut y avoir au maximum 5 Pods (4 + 1), et jamais moins de 4 Pods prêts. Le Deployment crée donc un nouveau Pod, attend qu'il soit Ready, supprime un ancien, puis recommence.
 
 **Pourquoi est-il dangereux, pour les autres applications du nœud, de ne pas définir de limits ?**
 
-Sans `limits`, un conteneur peut consommer **toutes les ressources libres du nœud**, qui sont partagées entre tous les Pods qui y tournent :
-
-- **mémoire** : une fuite mémoire ou un pic de charge peut épuiser la RAM du nœud. Le noyau déclenche alors l'OOM killer, et le kubelet évince des Pods, y compris ceux d'**autres applications** qui n'y sont pour rien ;
-- **CPU** : une boucle infinie ou un calcul lourd monopolise les cœurs, et les autres applications du nœud ralentissent (effet *noisy neighbour*) ;
-- le scheduler s'appuie sur les `requests` pour placer les Pods. Un Pod sans limits peut consommer bien plus que ce qui lui a été réservé, ce qui fausse l'équilibre prévu sur le nœud.
-
-Les limits **isolent** chaque application : en cas de problème, seul le conteneur fautif est bridé (CPU) ou redémarré (mémoire), et les voisins sont protégés. C'est le principe du *blast radius* minimal.
+Sans limits, un conteneur peut prendre tout le CPU ou toute la mémoire du nœud, ce qui ralentit ou fait évincer les Pods des autres applications. Les limits permettent de limiter les dégâts au seul conteneur qui pose problème.
 
 ### Exercice 4.2 – Rolling update
 
@@ -930,27 +830,11 @@ kubectl rollout history deployment api
 
 **Combien de ReplicaSets existent après la mise à jour ? Pourquoi l'ancien est-il conservé ?**
 
-**Deux** : `api-5bbc8bd6c5` (v1.11, 4 réplicas) et `api-f577dbf86` (v1.10, 0 réplica). Changer l'image modifie le template des Pods, donc son hash (`pod-template-hash`). Le Deployment crée alors un **nouveau** ReplicaSet au lieu de modifier l'ancien.
-
-L'ancien est conservé, mis à 0, pour permettre le **rollback** : il contient le template exact de la révision 1. Revenir en arrière consiste simplement à le remettre à l'échelle (0 → 4) et à ramener le nouveau à 0, sans rien reconstruire. Chaque ancien ReplicaSet correspond à une ligne de `rollout history`. Le nombre de révisions conservées est réglé par `spec.revisionHistoryLimit` (10 par défaut).
+Il y a deux ReplicaSets : le nouveau en v1.11 avec 4 Pods et l'ancien en v1.10 à 0 Pod. L'ancien est gardé pour pouvoir faire un rollback rapidement, il suffit de le remettre à 4.
 
 **Décrivez l'ordre dans lequel les Pods ont été créés et supprimés.**
 
-La mise à jour s'est faite **Pod par Pod**, en 4 cycles identiques, conformément à `maxSurge: 1` et `maxUnavailable: 0` :
-
-1. un **nouveau** Pod v1.11 est créé (`Pending` → `ContainerCreating` → `Running` en `0/1`), et l'on compte alors **5 Pods** ;
-2. on attend qu'il soit **prêt** : il passe à `1/1` une fois la readinessProbe réussie, environ 7 à 13 secondes après sa création ;
-3. seulement **ensuite**, **un** ancien Pod v1.10 passe en `Terminating`, et l'on revient à 4 Pods ;
-4. le cycle recommence avec le Pod suivant.
-
-| Cycle | Nouveau Pod (v1.11) créé et prêt | Puis ancien Pod (v1.10) supprimé |
-|---|---|---|
-| 1 | `rz67m` | `bbxjz` |
-| 2 | `2dsw2` | `bgkhf` |
-| 3 | `j6k5h` | `cx879` |
-| 4 | `5w76p` | `xvct2` |
-
-À aucun moment il n'y a eu moins de 4 Pods prêts : la capacité de service est restée intacte pendant toute la mise à jour.
+Les Pods ont été remplacés un par un : un nouveau Pod v1.11 est créé, et une fois qu'il est Ready, un ancien Pod v1.10 passe en Terminating. Ça s'est répété 4 fois et il y a toujours eu au moins 4 Pods prêts.
 
 ### Exercice 4.3 – Mise à jour ratée et rollback
 
@@ -1039,20 +923,11 @@ kubectl rollout history deployment api
 
 **Pourquoi `maxUnavailable: 0` a-t-il protégé la production ici ?**
 
-Parce qu'il **interdit de supprimer un Pod sain** tant que son remplaçant n'est pas prêt. Le Deployment a commencé par ajouter un Pod v9.99 (`maxSurge: 1`). Ce Pod n'est jamais devenu Ready : l'image est introuvable et la readinessProbe ne peut pas réussir. Le contrôleur n'a donc jamais eu le droit de passer à l'étape suivante, à savoir supprimer un Pod v1.11. Les 4 Pods en service sont restés intacts, et l'incident s'est limité à un Pod en erreur **à côté** de la production, sans impact pour les utilisateurs. On a ensuite pu faire le rollback tranquillement.
-
-Avec `maxUnavailable: 1`, au contraire, le Deployment aurait pu supprimer un ancien Pod dès le début, et la capacité serait tombée à 3 Pods pendant toute la durée de l'incident.
+Le Deployment n'avait pas le droit de supprimer un Pod sain tant que le nouveau n'était pas Ready, et le Pod v9.99 ne l'est jamais devenu. Les 4 Pods en service sont donc restés en place et les utilisateurs n'ont rien vu.
 
 **Quelle aurait été la conséquence avec la stratégie `Recreate` ? Dans quel cas réel `Recreate` reste-t-elle pertinente ?**
 
-Avec `Recreate`, Kubernetes **supprime d'abord tous les anciens Pods**, puis crée les nouveaux. Ici, les 4 Pods v1.11 auraient été arrêtés, et les 4 nouveaux Pods v9.99 seraient restés bloqués en `ImagePullBackOff`. Résultat : **0 Pod disponible, panne totale de l'API** jusqu'à ce que quelqu'un s'en aperçoive et fasse le rollback. Le rollback lui-même aurait repris par une coupure, puisque `Recreate` supprime tout avant de recréer.
-
-`Recreate` reste pertinente quand **deux versions ne peuvent pas tourner en même temps** :
-
-- une application qui modifie le **schéma de sa base de données** au démarrage, de façon incompatible avec l'ancienne version ;
-- une application qui monte un **volume en `ReadWriteOnce`**, utilisable par un seul Pod à la fois : le nouveau Pod ne pourrait pas démarrer tant que l'ancien tient le volume ;
-- un logiciel qui ne supporte qu'**une seule instance** (licence, verrou, *leader* unique) ;
-- un environnement de dev ou de test où une courte coupure ne gêne personne et où l'on veut éviter de mélanger les versions.
+Avec Recreate, les 4 Pods auraient été supprimés d'abord, et comme les nouveaux ne démarraient pas, l'API aurait été complètement coupée. Recreate reste utile quand deux versions ne peuvent pas tourner en même temps, par exemple avec un volume ReadWriteOnce ou un changement de schéma de base de données.
 
 ### Exercice 4.4 – Recreate vs RollingUpdate
 
@@ -1229,18 +1104,11 @@ Un Pod n'est ajouté aux endpoints que lorsqu'il est prêt à répondre : c'est 
 
 **Le load balancing est-il effectif ? Quel composant le met en place sur chaque nœud ?**
 
-**Oui** : 10 appels au même nom `api` ont été traités par 5 Pods différents, répartis sur les deux nœuds.
-
-C'est **kube-proxy**, présent sur chaque nœud grâce à un DaemonSet (cf. 0.1), qui le met en place. Il surveille les Services et leurs EndpointSlices via l'API server et traduit chaque Service en **règles noyau** sur son nœud. Ici, le mode est `iptables` (vérifié dans la configuration de kube-proxy, `mode: iptables`). Quand un paquet part vers `10.104.190.217:80`, ces règles choisissent **aléatoirement** un des Pods et réécrivent la destination vers son IP. Il n'y a pas de « répartiteur » central par lequel passerait le trafic : la répartition se fait localement, dans le noyau du nœud d'où part la requête (ici celui du Pod `test`). Le détail des règles est étudié à l'exercice 5.3.
+Oui, mes 10 appels à api ont été répartis sur plusieurs Pods différents. C'est kube-proxy, présent sur chaque nœud, qui met en place cette répartition avec des règles iptables.
 
 **Pourquoi l'IP du Service ne change-t-elle pas alors que celles des Pods changent ?**
 
-Parce que ce sont deux objets de nature différente :
-
-- l'IP d'un **Pod** est attribuée à sa création, dans le podCIDR de son nœud, et disparaît avec lui. Un Pod recréé (rolling update, rollback, panne, scaling) a une **nouvelle** IP, comme on l'a vu en 4.2 et 4.3 ;
-- l'IP d'un **Service** (ClusterIP) est attribuée **une seule fois**, à la création du Service, et reste la même **pendant toute sa vie**. C'est une IP **virtuelle**, portée par aucun Pod ni aucune interface : elle n'existe que dans les règles de kube-proxy (voir 5.3).
-
-Le Service découple ainsi l'**adresse stable** (ClusterIP et nom DNS `api`) de la **liste changeante** des Pods derrière lui (les EndpointSlices, mises à jour automatiquement). Les clients s'adressent toujours au Service et n'ont jamais à connaître ni à suivre les IP des Pods.
+L'IP du Service est attribuée une seule fois, à sa création, et reste fixe, alors que chaque Pod recréé reçoit une nouvelle IP. Le Service suit lui-même la liste de ses Pods grâce aux EndpointSlices, donc les clients n'ont besoin de connaître que son IP ou son nom.
 
 ### Exercice 5.2 – Résolution DNS dans le cluster
 
@@ -1289,34 +1157,15 @@ L'IP `10.96.0.10` du `nameserver` est la **ClusterIP du Service `kube-dns`** du 
 
 **Quel est le FQDN complet du Service `api` ?**
 
-**`api.tp2.svc.cluster.local`**, de la forme `<service>.<namespace>.svc.<domaine du cluster>` :
-
-| Partie | Signification |
-|---|---|
-| `api` | nom du Service |
-| `tp2` | namespace du Service |
-| `svc` | type d'enregistrement : un Service |
-| `cluster.local` | domaine du cluster (valeur par défaut) |
+Le FQDN complet est api.tp2.svc.cluster.local, c'est-à-dire le nom du Service, son namespace, svc, puis le domaine du cluster.
 
 **À quoi servent les domaines de recherche configurés dans le Pod ? Expliquez pourquoi le nom court `api` suffit.**
 
-Ils permettent d'utiliser des **noms courts**. Quand on demande `api`, qui a moins de 5 points (`ndots:5`), le résolveur ajoute successivement chaque domaine de la liste `search` et interroge CoreDNS :
-
-1. `api.tp2.svc.cluster.local` → **trouvé** (c'est ce que montre le `Name:` de la réponse) ;
-2. les suivants (`api.svc.cluster.local`, `api.cluster.local`, `api.dns.podman`) n'existent pas (`NXDOMAIN`). busybox les interroge aussi, ce qui explique les messages d'erreur, mais un résolveur classique s'arrête à la première réponse.
-
-Le nom court `api` suffit parce que **le premier domaine de recherche est celui du namespace du Pod** (`tp2.svc.cluster.local`) : depuis un Pod, tout Service **du même namespace** est joignable par son seul nom. Pour un Service d'un **autre** namespace, il faut au minimum `<service>.<namespace>`, qui sera complété par `svc.cluster.local` (voir partie 6).
+Les domaines de recherche permettent d'utiliser des noms courts : le résolveur ajoute les suffixes de la liste search jusqu'à trouver une réponse. Comme le premier est tp2.svc.cluster.local, le namespace du Pod, le nom api suffit pour joindre un Service du même namespace.
 
 **Que se passe-t-il pour la résolution si le Pod DNS du cluster tombe ?**
 
-Ici, CoreDNS ne tourne qu'en **un seul exemplaire** : c'est un point de défaillance unique. S'il tombe :
-
-- **plus aucune résolution de nom** n'est possible dans le cluster. Les requêtes vers `10.96.0.10` n'ont plus de destination, puisque le Service `kube-dns` n'a plus d'endpoint. `wget http://api` échouerait avec une erreur de résolution, alors que l'API fonctionne parfaitement ;
-- les communications **par IP** continuent de fonctionner (`wget http://10.104.190.217` passerait), ainsi que les connexions déjà établies ;
-- les Pods qui démarrent ou qui ouvrent de nouvelles connexions par nom échouent. Concrètement, la plupart des applications tombent en panne, puisqu'elles s'appellent toutes par leur nom ;
-- CoreDNS étant géré par un Deployment, son Pod serait **recréé automatiquement** par la boucle de contrôle. La coupure durerait le temps de son redémarrage.
-
-C'est pourquoi, en production, CoreDNS tourne avec **au moins 2 réplicas répartis sur des nœuds différents**, et on y ajoute souvent un cache DNS local sur chaque nœud (*NodeLocal DNSCache*).
+Plus aucun nom ne peut être résolu dans le cluster, donc un appel comme http://api échoue même si l'API marche, alors que les appels par IP fonctionnent toujours. Le Deployment de CoreDNS le recréerait automatiquement, mais en production il faut au moins 2 replicas pour éviter cette coupure.
 
 ### Exercice 5.3 – Sous le capot : kube-proxy et iptables
 
@@ -1395,24 +1244,15 @@ kube-proxy a **réécrit la chaîne** : il ne reste que les 2 Pods restants (`10
 
 **Pourquoi le ping vers l'IP du Service échoue-t-il alors que l'appel HTTP fonctionne ? L'IP du Service est-elle portée par une interface ?**
 
-L'IP du Service **n'est portée par aucune interface**, sur aucun nœud ni dans aucun Pod. C'est une IP **virtuelle**, qui n'existe que dans les règles NAT de kube-proxy. Or ces règles ne captent que ce qui est déclaré dans le Service : `tcp dpt:80` (règle de `KUBE-SERVICES`).
-
-- Une requête **HTTP** (TCP vers le port 80) correspond à la règle : sa destination est réécrite (DNAT) vers un vrai Pod, qui répond.
-- Un **ping** est de l'**ICMP**, sans port. Il ne correspond à aucune règle, n'est donc pas traduit, et part vers `10.104.190.217`, une adresse à laquelle **aucune machine ne répond**. Les paquets se perdent.
-
-Le ping vers un **Pod** fonctionne parce que l'IP du Pod est, elle, une vraie adresse, portée par l'interface `eth0` du Pod (cf. 2.1).
+L'IP du Service n'est portée par aucune interface, elle n'existe que dans les règles iptables de kube-proxy, qui ne traduisent que le TCP sur le port 80. Le HTTP est donc redirigé vers un Pod, mais le ping (ICMP) part vers une adresse où personne ne répond.
 
 **Comment iptables répartit-il le trafic entre les Pods ? Que deviennent ces règles si vous scalez à 2 replicas ?**
 
-Avec une suite de règles `statistic mode random probability p` dans la chaîne `KUBE-SVC-…` du Service. Pour N Pods, la règle n°i a une probabilité de 1/(N − i + 1) : 1/N, 1/(N−1)… jusqu'à 1/2, et la dernière n'a pas de condition. Comme ces probabilités s'appliquent en cascade, **chaque Pod reçoit 1/N des nouvelles connexions**. La répartition est **aléatoire**, sans tenir compte de la charge réelle des Pods, et décidée une fois par connexion (le suivi de connexion du noyau, *conntrack*, garde ensuite le même Pod pour toute la connexion).
-
-À 2 réplicas, kube-proxy, qui surveille les EndpointSlices, **régénère la chaîne** avec seulement 2 règles : `probability 0.5`, puis le reste. Les chaînes `KUBE-SEP` des Pods disparus sont supprimées. C'est automatique et quasi instantané, sans aucune intervention.
+iptables utilise des règles statistic avec des probabilités en cascade (1/3, 1/2 puis le reste pour 3 Pods), donc chaque Pod reçoit en moyenne la même part des connexions. Quand je passe à 2 replicas, kube-proxy régénère automatiquement la chaîne avec seulement deux règles (0.5 puis le reste).
 
 **Quel type de NAT est appliqué pour atteindre un Pod ?**
 
-Du **DNAT** (*Destination NAT*) : la règle `DNAT … tcp to:10.244.1.4:80` de la chaîne `KUBE-SEP` remplace l'**adresse de destination** du paquet (la ClusterIP, `10.104.190.217:80`) par celle du Pod choisi. La réponse du Pod est automatiquement « dé-traduite » au retour grâce au suivi de connexion. Le client croit donc toujours parler à la ClusterIP.
-
-En complément, kube-proxy peut appliquer du **SNAT / masquerade** : les paquets marqués par `KUBE-MARK-MASQ` voient leur **adresse source** remplacée par celle du nœud. Cela se produit quand la source n'est pas un Pod (`!10.244.0.0/16`, par exemple un accès depuis un nœud ou un NodePort), ou quand un Pod s'appelle lui-même via le Service (règle `KUBE-MARK-MASQ` de la chaîne `KUBE-SEP` pour la source `10.244.1.4`). Sans ce SNAT, la réponse ne repasserait pas par le même chemin et la connexion échouerait.
+C'est du DNAT : la destination du paquet (la ClusterIP) est remplacée par l'IP et le port du Pod choisi. Dans certains cas, kube-proxy ajoute aussi du SNAT (masquerade), par exemple quand le trafic arrive par un NodePort.
 
 ### Exercice 5.4 – Casser le sélecteur
 
@@ -1466,13 +1306,7 @@ Les 2 endpoints réapparaissent aussitôt (`10.244.0.5`, `10.244.1.5`), kube-pro
 
 **Quelle est la première chose à vérifier quand un Service « ne répond pas » ?**
 
-**Ses endpoints** : `kubectl get endpointslices -l kubernetes.io/service-name=<service>`, ou la ligne `Endpoints` de `kubectl describe svc <service>`.
-
-- **Liste vide** : le Service ne trouve aucun Pod. Il faut comparer le **sélecteur** du Service (`kubectl describe svc`) avec les **labels réels** des Pods (`kubectl get pods --show-labels`). C'est exactement la panne de cet exercice, et celle rencontrée au TP1 (exercice 5).
-- **Liste vide alors que le sélecteur est bon** : les Pods existent mais ne sont **pas Ready** (readinessProbe en échec, Pods en `CrashLoopBackOff`…). Il faut alors regarder `kubectl get pods` et les `describe` des Pods.
-- **Liste correcte** : le problème est ailleurs, par exemple un mauvais `targetPort` (TP1), une application qui n'écoute pas sur le bon port, une erreur DNS (5.2) ou une NetworkPolicy.
-
-Cette vérification départage en une commande les deux grandes familles de pannes : « le Service ne trouve pas ses Pods » et « les Pods ne répondent pas correctement ». Le symptôme `Connection refused` immédiat sur une ClusterIP est d'ailleurs typique d'un Service sans endpoint, à cause de la règle `REJECT`.
+Je vérifie d'abord les endpoints du Service, avec kubectl get endpointslices ou kubectl describe svc. Si la liste est vide, c'est que le sélecteur ne correspond pas aux labels des Pods ou que les Pods ne sont pas Ready.
 
 ### Exercice 5.5 – Portail exposé en NodePort
 
@@ -1581,27 +1415,15 @@ Le Service est **refusé** par l'API server, et l'ancienne version (30080) reste
 
 **Pourquoi le NodePort est-il accessible depuis les deux nœuds même si un Pod n'y tourne pas ?**
 
-Parce que **kube-proxy tourne sur chaque nœud** (DaemonSet) et installe les **mêmes règles** `KUBE-NODEPORTS` → `KUBE-EXT` → `KUBE-SVC` → `KUBE-SEP` sur **tous** les nœuds, que ceux-ci hébergent un Pod du Service ou non. La chaîne `KUBE-SVC` contient les IP de **tous** les Pods du Service, quel que soit leur nœud. Un paquet qui arrive sur un nœud sans Pod local est simplement traduit (DNAT) vers l'IP d'un Pod d'un **autre** nœud, puis routé vers lui par le réseau des Pods (CNI kindnet, cf. 0.1).
-
-C'est aussi pour ça que la chaîne `KUBE-EXT` marque le paquet pour **masquerade** : sa source est remplacée par l'IP du nœud d'entrée, pour que la réponse du Pod repasse par ce nœud, qui fait la traduction inverse. Sinon, le client recevrait une réponse d'une IP inconnue et la rejetterait.
-
-Ce comportement correspond au réglage par défaut `externalTrafficPolicy: Cluster`. Avec `Local`, seuls les nœuds qui hébergent un Pod répondraient, ce qui préserve l'IP source du client mais oblige à ne cibler que ces nœuds.
+Parce que kube-proxy tourne sur chaque nœud et y installe les mêmes règles NodePort, avec les IP de tous les Pods du Service. Si aucun Pod ne tourne sur le nœud, le paquet est simplement redirigé vers un Pod de l'autre nœud.
 
 **Pourquoi le NodePort est-il déconseillé en production ? Quelle alternative le cours propose-t-il ?**
 
-- **Ports imposés et peu pratiques** : plage 30000-32767 uniquement, alors que les utilisateurs attendent 80/443. Il faudrait communiquer des URL du type `http://10.0.0.12:30080`.
-- **Exposition de l'IP des nœuds** : les clients doivent connaître les IP des nœuds. Si un nœud tombe, est remplacé ou change d'IP, les clients qui l'utilisaient perdent l'accès, puisqu'il n'y a pas de bascule automatique.
-- **Surface d'attaque** : le port est ouvert sur **tous** les nœuds, y compris ceux qui ne servent pas l'application.
-- **Pas de fonctions HTTP** : pas de TLS centralisé, pas de routage par nom de domaine ou par chemin, un port par Service.
-
-Les alternatives :
-
-- un Service **`LoadBalancer`**, qui fait provisionner par le fournisseur cloud (ou par MetalLB sur site) une IP externe stable sur un port standard, répartie sur les nœuds ;
-- surtout, un **Ingress** (ou la **Gateway API**) : un unique point d'entrée HTTP/HTTPS (contrôleur nginx, Traefik…), lui-même exposé par un seul `LoadBalancer`, qui route vers les Services `ClusterIP` selon le nom de domaine ou le chemin, et gère les certificats TLS.
+Il oblige à utiliser des ports entre 30000 et 32767 et à connaître l'IP des nœuds, sans bascule si un nœud tombe, et il ouvre le port sur tous les nœuds. Le cours propose plutôt un Service LoadBalancer ou un Ingress devant des Services ClusterIP.
 
 **Que se passe-t-il si vous essayez le `nodePort: 25000` ?**
 
-L'API server **refuse le Service** (`Invalid value: 25000: provided port is not in the valid range. The range of valid ports is 30000-32767`). La plage des NodePorts est fixée par l'option `--service-node-port-range` de l'API server, 30000-32767 par défaut. Elle est volontairement éloignée des ports « système » et des ports courants des applications, pour éviter qu'un NodePort entre en conflit avec un service qui tourne déjà sur les nœuds (SSH 22, kubelet 10250, etcd 2379…). Rien n'est modifié dans le cluster : l'ancien Service sur 30080 continue de fonctionner.
+L'API server refuse le Service parce que 25000 n'est pas dans la plage autorisée (30000-32767). Rien n'est modifié et l'ancien Service sur 30080 continue de fonctionner.
 
 ### Exercice 5.6 – Port-forward
 
@@ -1705,11 +1527,11 @@ Il existe maintenant **trois Deployments `api` et trois Services `api`**, dans `
 
 **Pourquoi peut-on avoir deux objets portant le même nom ?**
 
-Parce qu'un nom n'est unique **qu'à l'intérieur d'un namespace**. L'identifiant complet d'un objet est le triplet **type + namespace + nom** : `deployment/dev/api` et `deployment/prod/api` sont deux objets distincts pour l'API server et pour etcd. Le namespace sert précisément à créer des **espaces de noms séparés** dans un même cluster, pour des environnements, des équipes ou des projets différents, sans conflit de nommage. Les objets **non namespacés** (nœuds, namespaces, PersistentVolumes, StorageClasses…) doivent en revanche avoir un nom unique dans tout le cluster.
+Un nom n'a besoin d'être unique qu'à l'intérieur d'un namespace, donc api dans dev et api dans prod sont deux objets différents. Les namespaces servent justement à séparer les environnements dans un même cluster.
 
 **Quel champ du manifest aurait empêché ce déploiement multi-namespaces ?**
 
-Le champ **`metadata.namespace`**. Si le manifest contenait `namespace: dev`, il serait lié à ce namespace : `kubectl apply -f … -n prod` échouerait avec une erreur indiquant que le namespace du fichier (`dev`) ne correspond pas à celui demandé (`prod`). Il faudrait alors dupliquer et modifier le fichier pour chaque environnement. En laissant le namespace **hors du manifest** et en le donnant au moment du déploiement (`-n`, contexte kubectl, ou outils comme Kustomize ou Helm), un même manifest sert pour tous les environnements.
+Le champ metadata.namespace : s'il était écrit dans le manifest, kubectl apply -n prod aurait échoué car les deux namespaces ne correspondent pas. En le laissant hors du fichier, je peux utiliser le même manifest pour tous les namespaces.
 
 ### Exercice 6.2 – Communication inter-namespaces
 
@@ -1730,18 +1552,11 @@ kubectl exec -n dev test -- wget -qO- http://api.prod.svc.cluster.local | grep H
 
 **Quelle forme de nom DNS faut-il utiliser pour joindre un Service d'un autre namespace ?**
 
-Il faut **préciser le namespace** dans le nom :
-
-- **`<service>.<namespace>`**, ici `api.prod` : le résolveur le complète avec le domaine de recherche `svc.cluster.local` ;
-- ou le **FQDN** complet **`<service>.<namespace>.svc.cluster.local`**, ici `api.prod.svc.cluster.local`, la forme la plus explicite, sans ambiguïté, à privilégier dans les configurations.
-
-Le nom court `api` seul désigne toujours le Service **du namespace de l'appelant**.
+Il faut ajouter le namespace au nom, soit api.prod, soit le FQDN complet api.prod.svc.cluster.local. Le nom court api seul désigne toujours le Service du namespace de l'appelant.
 
 **Les namespaces isolent-ils le réseau par défaut ? Un Pod de `dev` peut-il joindre les services de `prod` ? Quel objet permettra de filtrer ce trafic ?**
 
-**Non**, les namespaces **n'isolent pas le réseau** : ils séparent les **noms**, les **droits** (RBAC) et les **quotas**, mais par défaut, le réseau des Pods est **plat**. Tout Pod peut joindre n'importe quel autre Pod ou Service, quel que soit son namespace. On vient de le vérifier : un Pod de `dev` appelle sans restriction l'API de `prod`. C'est un risque réel : un environnement de développement, moins surveillé, pourrait atteindre ou perturber la production.
-
-Pour filtrer ce trafic, il faut des **`NetworkPolicy`** : par exemple, une politique dans `prod` qui n'autorise en entrée que le trafic venant de Pods du namespace `prod` (sélecteur `namespaceSelector`). Elles ne sont appliquées que si le **plugin réseau (CNI) les prend en charge** (Calico, Cilium, et les versions récentes de kindnet). Avec un CNI qui ne les gère pas, les objets `NetworkPolicy` sont acceptés par l'API mais restent **sans effet**. Pour une isolation forte, on sépare aussi souvent la production dans un cluster distinct.
+Non, les namespaces séparent les noms et les droits mais pas le réseau, et j'ai pu appeler l'API de prod depuis un Pod de dev sans problème. Pour filtrer ce trafic, il faut des NetworkPolicy, à condition que le CNI les prenne en charge.
 
 ### Exercice 6.3 – Suppression en cascade
 
@@ -1783,15 +1598,7 @@ Le namespace `dev` a disparu, et **tout son contenu avec lui** : `No resources f
 
 **Qu'est-il advenu des Deployments, Pods et Services ? Quel risque opérationnel cela représente-t-il ?**
 
-**Tous ont été supprimés**, en une seule commande : Deployment, ReplicaSet, Pods, Service, et le Pod `test` lancé à la main. La suppression d'un namespace est une **suppression en cascade** de tout ce qu'il contient, y compris les ConfigMaps, les Secrets, les PersistentVolumeClaims (et donc potentiellement les **données** des volumes associés), les rôles et droits RBAC, les quotas…
-
-Le **risque opérationnel** est majeur :
-
-- **une seule commande**, sans demande de confirmation, peut effacer **un environnement entier**. Une faute de frappe ou une erreur de contexte, comme `kubectl delete ns prod` au lieu de `dev`, ou la bonne commande lancée sur le mauvais cluster, provoque une panne totale ;
-- l'opération est **irréversible** : il n'y a pas de corbeille. Il faut tout redéployer, ce qui suppose d'avoir les manifests (d'où l'intérêt de Git, cf. 1.2), et les **données** des volumes peuvent être perdues selon la politique de rétention des PV ;
-- les objets créés à la main, comme le Pod `test`, et qui ne figurent dans aucun manifest, sont perdus définitivement.
-
-Pour s'en protéger : **restreindre le droit de supprimer des namespaces** avec le RBAC (personne ne devrait pouvoir supprimer `prod` à la légère), toujours **vérifier le contexte** et le cluster courants avant une commande destructive, **tout décrire en manifests versionnés** dans Git pour pouvoir reconstruire, **sauvegarder** les données et l'état du cluster (Velero, sauvegardes d'etcd), et séparer la production dans un cluster dédié.
+Tout a été supprimé en cascade avec le namespace : Deployment, ReplicaSet, Pods, Service et même le Pod test. Le risque, c'est qu'une seule commande sans confirmation, lancée sur le mauvais namespace ou le mauvais cluster, peut effacer tout un environnement de façon irréversible.
 
 ---
 
@@ -1830,13 +1637,7 @@ Le volume ne contient plus que l'`index.html`, **réécrit** par le conteneur `w
 
 **Le fichier a-t-il survécu ? Quelle est la durée de vie d'un emptyDir ?**
 
-**Non.** Un `emptyDir` a **exactement la durée de vie du Pod** :
-
-- il est créé **vide** lorsque le Pod est placé sur un nœud ;
-- il **survit au redémarrage d'un conteneur** du Pod (crash, `CrashLoopBackOff`…), puisque le Pod existe toujours ;
-- il est **définitivement supprimé** avec le Pod (suppression, éviction, remplacement par un ReplicaSet…).
-
-Le Pod recréé a le même nom, mais c'est **un nouveau Pod**, avec un nouvel `emptyDir` vide. L'`emptyDir` sert donc à **partager des fichiers entre les conteneurs d'un même Pod** (cf. 2.1 et 2.2) ou à servir d'**espace temporaire** (cache, fichiers de travail), jamais à conserver des données.
+Non, le fichier a disparu car le Pod recréé est un nouveau Pod avec un nouvel emptyDir vide. Un emptyDir vit exactement aussi longtemps que le Pod : il survit au redémarrage d'un conteneur mais pas à la suppression du Pod.
 
 ### Exercice 7.2 – hostPath : lié au nœud
 
@@ -1888,20 +1689,11 @@ minikube ssh -p tp2 -n tp2 -- "ls -l /tmp/tp2-data"
 
 **Pourquoi le cours qualifie-t-il hostPath de « pas fiable » ? Que se passerait-il si le Pod était replanifié sur l'autre nœud ?**
 
-Parce que les données sont **liées à un nœud précis**, alors que Kubernetes considère les nœuds comme interchangeables et peut déplacer les Pods à tout moment (suppression, mise à jour, panne ou maintenance d'un nœud, éviction…).
-
-Si `writer-host` était replanifié sur `tp2`, `DirectoryOrCreate` créerait un **nouveau** `/tmp/tp2-data` **vide** sur ce nœud. Le Pod ne retrouverait pas son ancien `log.txt`, resté sur `tp2-m02`, et repartirait de zéro, **sans aucune erreur**. Les données ne sont pas perdues, mais **inaccessibles**, et elles pourraient être retrouvées plus tard si le Pod retourne sur `tp2-m02`. Il y aurait alors deux versions incohérentes sur deux nœuds. Si le nœud `tp2-m02` tombe définitivement ou est remplacé, les données sont **perdues**.
-
-S'ajoutent à cela : aucune réplication ni sauvegarde, aucune gestion de capacité (le volume peut remplir le disque du nœud), et des droits de fichiers qui dépendent de l'utilisateur du conteneur (ici `root`).
+Les données restent sur le disque d'un seul nœud, alors que Kubernetes peut déplacer le Pod n'importe quand. Si le Pod était replanifié sur tp2, il repartirait avec un /tmp/tp2-data vide et ne retrouverait pas son log.txt, resté sur tp2-m02.
 
 **Quel risque de sécurité présente un Pod qui monterait `/` ou `/var/run` du nœud en hostPath ?**
 
-Un tel Pod obtient l'**accès au système du nœud lui-même**, ce qui revient à **en sortir** (*container escape*) :
-
-- **`/` du nœud** : lecture et écriture de tout le système de fichiers de l'hôte. On peut lire les secrets (clés SSH, certificats du kubelet, `/etc/shadow`, configurations), modifier des binaires ou des services systemd, ou ajouter une clé SSH ou un utilisateur. Avec un conteneur qui tourne en `root`, comme ici, c'est un **contrôle total du nœud**, et donc des Pods des autres applications qui y tournent ;
-- **`/var/run`** (ou `/run`) : il contient les **sockets des runtimes de conteneurs** (`containerd.sock`, `docker.sock`). Accéder à ce socket permet de piloter le runtime, donc de lancer un conteneur **privilégié** sur le nœud, de lire les données de tous les autres conteneurs, et de devenir `root` sur l'hôte.
-
-Un seul Pod compromis ou malveillant pourrait ainsi prendre le contrôle d'un nœud, puis s'étendre au cluster à partir des identifiants qu'il y trouve. C'est pourquoi hostPath est **interdit par défaut** dans les profils de sécurité (*Pod Security Standards* `baseline` et `restricted`), et n'est réservé qu'à des composants système de confiance, comme les DaemonSets de kube-proxy et du CNI vus en 0.1.
+Le Pod aurait accès au système de fichiers du nœud, ou au socket containerd dans /var/run, et pourrait donc lire des secrets ou lancer des conteneurs privilégiés. En gros, il pourrait prendre le contrôle du nœud et de tous les Pods qui y tournent.
 
 ### Exercice 7.3 – PersistentVolume et PersistentVolumeClaim : le serveur de fichiers
 
@@ -2022,31 +1814,15 @@ Le ReplicaSet recrée un Pod, **`files-86c468697c-g8m25`** (nouvelle IP `10.244.
 
 **La PVC demande 500Mi et le PV offre 1Gi : quelle capacité est réellement attribuée ?**
 
-**1Gi**, c'est-à-dire **tout le PV**, comme le montre la colonne `CAPACITY` de la PVC. La liaison PV ↔ PVC est **1 pour 1 et exclusive** : un PV n'est jamais découpé entre plusieurs PVC. Kubernetes choisit un PV dont la capacité est **au moins** égale à la demande, idéalement le plus petit qui convienne, puis l'attribue **entièrement** à la PVC. Les 500Mi restants sont « perdus » pour les autres demandes. C'est l'un des inconvénients du provisionnement statique, que le provisionnement dynamique par StorageClass évite (vu en partie 2).
-
-À noter : avec hostPath, cette capacité est **déclarative**. Rien n'empêche réellement le Pod d'écrire plus d'1Gi : aucun quota n'est appliqué, et c'est le disque du nœud qui est utilisé.
+La PVC reçoit 1Gi, c'est-à-dire tout le PV, comme le montre la colonne CAPACITY. Un PV est lié à une seule PVC et n'est jamais découpé.
 
 **Le document a-t-il survécu ? Pourquoi, contrairement à l'exercice 7.1 ?**
 
-**Oui.** En 7.1, l'`emptyDir` faisait **partie du Pod** : il était créé et détruit avec lui. Ici, le stockage est un **objet indépendant** du Pod, avec son propre cycle de vie :
-
-- le **PV** et la **PVC** sont des ressources du cluster qui ne dépendent ni du Pod ni du Deployment. Supprimer le Pod ne touche ni l'une ni l'autre ;
-- le nouveau Pod, créé à partir du même template, **remonte la même PVC** (`claimName: pvc-files`), donc le même PV, donc le même dossier `/tmp/pv-files` ;
-- grâce à la `nodeAffinity` du PV, il est replanifié sur le **même nœud** `tp2-m02`, là où sont les données.
-
-Les données ne disparaissent que si on supprime la PVC. Et même dans ce cas, avec `persistentVolumeReclaimPolicy: Retain`, le PV passe en `Released` et les fichiers restent sur le nœud jusqu'à ce qu'un administrateur les nettoie.
+Oui, parce que le fichier est stocké dans le PV, qui ne dépend pas du Pod, alors qu'en 7.1 l'emptyDir était détruit avec le Pod. Le nouveau Pod a remonté la même PVC sur le même nœud et a retrouvé le fichier.
 
 **Pourquoi un PV de type hostPath reste-t-il inadapté à un vrai cluster multi-nœuds ? Quels backends de stockage le cours cite-t-il ?**
 
-Parce que les données restent **physiquement sur le disque d'un seul nœud** :
-
-- le PV n'est utilisable que depuis ce nœud. Sans `nodeAffinity`, un Pod replanifié ailleurs monte un dossier vide, et c'est exactement ce que j'ai dû empêcher ici. Avec l'affinité, le Pod est **bloqué sur ce nœud** : si `tp2-m02` tombe en panne ou est drainé, le Pod reste `Pending` et l'application est indisponible ;
-- **aucune réplication ni haute disponibilité** : la perte du nœud entraîne la perte des données ;
-- **aucune limite de capacité réelle** ni isolation : on consomme le disque système du nœud ;
-- le **partage** entre plusieurs Pods sur plusieurs nœuds (`ReadWriteMany`) est impossible ;
-- c'est un **risque de sécurité** (voir 7.2), et la documentation Kubernetes réserve hostPath aux tests sur un seul nœud.
-
-Un vrai cluster utilise un **stockage réseau ou distribué**, accessible depuis n'importe quel nœud, qui suit donc le Pod où qu'il soit planifié. Les backends cités dans le cours sont **NFS**, **iSCSI**, **Ceph/Rook** (CephFS, RBD), et les disques des **clouds** (AWS EBS, Azure Disk, GCE Persistent Disk). Ils sont branchés aujourd'hui via des **drivers CSI**, et le plus souvent provisionnés dynamiquement par une **StorageClass**.
+Les données restent sur un seul nœud, sans réplication : si ce nœud tombe, le Pod ne peut pas aller ailleurs et les données peuvent être perdues. Le cours cite des stockages réseau comme NFS, iSCSI, Ceph ou les disques cloud (AWS EBS, Azure Disk, GCE PD), branchés via des drivers CSI.
 
 #### Bonus : une seconde PVC alors que le PV est déjà lié
 
@@ -2139,21 +1915,11 @@ La suppression a pris **19 s**. Normalement, c'est le kubelet du nœud qui confi
 
 **Quel est l'état du second Pod ? Le Scheduler est-il intervenu ?**
 
-Le Pod `pinned-ghost` est **`Pending`** indéfiniment, avec le conteneur à `0/1`, et **sans aucun événement ni message d'erreur**. **Le Scheduler n'est pas intervenu**, ni pour ce Pod ni pour `pinned`.
-
-Le rôle du scheduler est justement de **remplir `spec.nodeName`** pour les Pods qui n'en ont pas, en *bindant* le Pod à un nœud. Un Pod créé avec `nodeName` déjà renseigné est considéré comme planifié. Le scheduler l'ignore, et c'est directement le kubelet du nœud nommé qui le prend en charge. Comme le nœud `noeud-inexistant` n'a pas de kubelet, personne ne démarre le Pod, et personne ne signale l'erreur.
+Le Pod reste Pending pour toujours, sans aucun event ni message d'erreur. Le scheduler n'est pas intervenu, car un Pod qui a déjà un nodeName est considéré comme placé, et seul le kubelet de ce nœud, qui n'existe pas, pourrait le démarrer.
 
 **Pourquoi le cours déconseille-t-il `nodeName` ?**
 
-Parce qu'il **court-circuite le scheduler**, et donc toutes ses vérifications et garanties :
-
-- **pas de validation** : un nom de nœud faux ou un nœud supprimé donne un Pod `Pending` pour toujours, sans message d'erreur, ce qui le rend difficile à diagnostiquer ;
-- **pas de vérification des ressources** : le Pod est envoyé au nœud même s'il n'a pas assez de CPU ou de mémoire. Le kubelet le refuse alors (`OutOfcpu` ou `OutOfmemory`) au lieu que le scheduler choisisse un autre nœud ;
-- les **taints/tolerations, affinités, `nodeSelector` et règles de répartition** sont ignorés ;
-- **pas de haute disponibilité** : si le nœud tombe ou est remplacé, le Pod ne peut pas être replanifié ailleurs. Avec un Deployment, tous les replicas s'empilent sur le même nœud ;
-- c'est du **couplage en dur** avec le nom d'une machine, alors que les nœuds doivent rester interchangeables : un nœud renommé ou recréé casse le manifest.
-
-Pour orienter le placement, on utilise plutôt **`nodeSelector`** ou **`nodeAffinity`** (8.2 et 8.3), qui passent par le scheduler et ciblent des **labels**, donc des caractéristiques, et non un nom de machine. `nodeName` reste réservé à des cas très particuliers (débogage, scheduler personnalisé).
+nodeName contourne le scheduler, donc il n'y a aucune vérification du nœud, des ressources ou des taints, et le Pod ne peut pas être replanifié si le nœud tombe. Il vaut mieux utiliser nodeSelector ou nodeAffinity, qui ciblent des labels et passent par le scheduler.
 
 ### Exercice 8.2 – nodeSelector
 
@@ -2253,24 +2019,11 @@ La syntaxe `clé-` retire un label. La colonne `DISK` est désormais vide sur le
 
 **Dans quel état est le Pod `nvme` ? Quel message trouvez-vous dans ses events ?**
 
-Il est **`Pending`**, avec le conteneur à `0/1`, ni IP ni nœud. Le scheduler n'a trouvé **aucun nœud compatible** et le signale par un événement :
-
-```
-Warning  FailedScheduling  0/2 nodes are available: 2 node(s) didn't match Pod's node affinity/selector.
-preemption: 0/2 nodes are available: 2 Preemption is not helpful for scheduling.
-```
-
-- `0/2 nodes are available` : aucun des 2 nœuds n'a passé les filtres ;
-- `2 node(s) didn't match Pod's node affinity/selector` : la raison, aucun nœud ne porte `disk=nvme` ;
-- `Preemption is not helpful` : le scheduler a aussi vérifié s'il pouvait **évincer des Pods moins prioritaires** pour faire de la place. Cela ne servirait à rien, car il ne s'agit pas d'un manque de ressources mais d'un label absent.
-
-Contrairement à `nodeName` (8.1), on a ici un **message explicite**, parce que le scheduler a bien traité le Pod.
+Le Pod est Pending, et ses events affichent FailedScheduling avec le message « 0/2 nodes are available: 2 node(s) didn't match Pod's node affinity/selector ». Aucun nœud n'a le label disk=nvme, donc le scheduler ne peut le placer nulle part.
 
 **Que se passe-t-il si vous ajoutez ensuite le label `disk=nvme` à un nœud ?**
 
-Le Pod est **planifié automatiquement**, sans rien recréer. Quelques secondes après `kubectl label node tp2 disk=nvme`, les événements montrent `Scheduled` (`Successfully assigned tp2/nvme to tp2`), puis `Pulled`, `Created` et `Started`, et le Pod est `Running` sur `tp2`.
-
-C'est la **boucle de contrôle** du scheduler : un Pod `Pending` reste dans sa file d'attente, et le scheduler le réessaie quand l'état du cluster change (nouveau nœud, label modifié, ressources libérées…). Dès qu'un nœud correspond, le Pod est *bindé*. On n'a jamais à « relancer » un Pod non planifiable : il suffit de corriger le cluster.
+Le Pod est planifié automatiquement sur ce nœud quelques secondes après, sans avoir à le recréer. Le scheduler réessaie les Pods Pending dès que l'état du cluster change.
 
 ### Exercice 8.3 – Node Affinity
 
@@ -2409,32 +2162,15 @@ Plus aucun label `environment` ni `disk` sur les nœuds.
 
 **Quelle est la différence entre une règle d'affinité obligatoire et une règle préférentielle ?**
 
-| | Obligatoire (`requiredDuringScheduling...`) | Préférentielle (`preferredDuringScheduling...`) |
-|---|---|---|
-| Rôle dans le scheduler | **Filtre** : élimine les nœuds non conformes | **Score** : bonus (`weight` 1 à 100) aux nœuds conformes |
-| Aucun nœud conforme | Le Pod reste **`Pending`** (`FailedScheduling`), comme au début de cet exercice | Le Pod est **quand même placé** sur un autre nœud |
-| Nature | Contrainte stricte | Souhait, une simple pondération |
-| Exemple ici | `environment` ∈ {prod, staging} | Préférer `environment=prod` |
-
-Ce n'est qu'au moment du scheduling que les deux règles s'appliquent (voir *IgnoredDuringExecution*).
+Une règle obligatoire filtre les nœuds, donc si aucun ne correspond le Pod reste Pending, comme quand j'avais oublié de poser les labels. Une règle préférentielle donne juste un bonus de score, et le Pod est placé ailleurs si aucun nœud ne correspond.
 
 **Quel avantage apporte `nodeAffinity` par rapport à `nodeSelector` ?**
 
-`nodeSelector` ne sait exprimer qu'une **égalité stricte et obligatoire** (`clé=valeur`, tous les labels avec un ET). `nodeAffinity` est beaucoup plus expressif :
-
-- **des opérateurs** : `In`, `NotIn`, `Exists`, `DoesNotExist`, `Gt`, `Lt`. On peut donc écrire « prod **ou** staging », « tout sauf les nœuds GPU », « tout nœud qui a un label `zone` » ;
-- **le OU** entre plusieurs `nodeSelectorTerms`, et le ET entre les `matchExpressions` d'un même terme ;
-- **les règles préférentielles avec poids** : on peut exprimer une préférence sans bloquer le Pod si elle est impossible à satisfaire, alors que `nodeSelector` est toujours bloquant ;
-- on peut combiner obligatoire et préférentiel dans le même Pod, comme ici.
-
-`nodeSelector` reste suffisant pour les cas simples, et plus lisible.
+nodeSelector ne fait que de l'égalité stricte et obligatoire, alors que nodeAffinity accepte des opérateurs comme In, NotIn ou Exists et des OU. Il permet surtout d'exprimer des préférences qui ne bloquent pas le Pod.
 
 **Donnez un cas concret d'utilisation en infrastructure.**
 
-- **Nœuds GPU** : les Pods de calcul ou d'IA **doivent** aller sur un nœud `gpu In [nvidia-a100, nvidia-h100]`, et les autres applications sont tenues à l'écart avec `NotIn` ou un taint, pour ne pas gaspiller ces machines coûteuses.
-- **Haute disponibilité multi-zones** : une base de données **doit** être dans la région `topology.kubernetes.io/region=eu-west`, pour des raisons de conformité ou de RGPD, et **préfère** la zone `eu-west-1a`, proche de l'application, tout en acceptant `1b` si `1a` est saturée ou en panne.
-- **Matériel hétérogène** : une application d'entrées-sorties intensives **préfère** les nœuds `disk=nvme`, mais peut démarrer sur `ssd` s'ils sont pleins.
-- **Séparation des environnements**, comme dans cet exercice : un même cluster avec des nœuds `prod` et `staging`, où les applications critiques préfèrent les nœuds prod, plus puissants, mais peuvent basculer sur staging en cas de maintenance.
+Par exemple, obliger les Pods de calcul à aller sur les nœuds avec GPU, ou obliger une base de données à rester dans une région donnée pour le RGPD tout en préférant une zone précise. On peut aussi, comme ici, préférer les nœuds de prod pour une appli critique tout en l'autorisant sur staging en cas de maintenance.
 
 ---
 
@@ -2963,98 +2699,35 @@ Les appels internes, en bleu sur le schéma (portal → `http://api`, `http://fi
 
 ### 1. Pod vs Deployment : pourquoi ne jamais déployer de Pod « nu » en production ?
 
-Un Pod nu n'a **aucun contrôleur** qui veille sur lui :
-
-- **pas d'auto-réparation** : si le Pod est supprimé, évincé (manque de ressources, drain) ou si son nœud tombe, **personne ne le recrée**. Un conteneur qui plante est bien redémarré par le kubelet sur le même nœud, mais le Pod lui-même n'est jamais replanifié ailleurs. En 3.1, à l'inverse, le ReplicaSet recrée immédiatement un Pod supprimé ;
-- **pas de mise à l'échelle** : un seul exemplaire, donc aucune haute disponibilité ni répartition de charge ;
-- **pas de mise à jour progressive** : la plupart des champs du `spec` d'un Pod sont **immuables**. Pour changer l'image, il faut supprimer puis recréer le Pod, ce qui entraîne une coupure, et il n'y a ni historique ni retour en arrière.
-
-Le **Deployment** apporte tout cela en gérant des ReplicaSets : nombre de replicas garanti, rolling update sans interruption (validation 4), et rollback (4.3 et validation 8). Les Pods sont **jetables** : on décrit un état voulu, et c'est le contrôleur qui crée et remplace les Pods.
+Un Pod nu n'est géré par aucun contrôleur, donc s'il est supprimé ou si son nœud tombe, personne ne le recrée. Avec un Deployment, j'ai l'auto-réparation, le scaling, les mises à jour sans coupure et les rollbacks.
 
 ### 2. ReplicaSet vs Deployment : quelle fonctionnalité le Deployment ajoute-t-il ?
 
-Le **ReplicaSet** garantit seulement qu'**un nombre donné de Pods identiques** existent (boucle de contrôle, voir 3.1). Si on modifie son template, **les Pods existants ne sont pas mis à jour** : seuls les Pods créés ensuite utilisent le nouveau template.
-
-Le **Deployment** ajoute la **gestion des versions** au-dessus des ReplicaSets :
-
-- **mise à jour déclarative** : un nouveau template produit un **nouveau ReplicaSet**, et le Deployment fait passer progressivement les replicas de l'ancien au nouveau ;
-- **stratégies** : `RollingUpdate`, réglable avec `maxSurge`/`maxUnavailable` (4.2, défi), ou `Recreate` (4.4) ;
-- **historique des révisions** et **retour en arrière** (`rollout history`/`undo`), grâce aux anciens ReplicaSets conservés à 0 replica ;
-- **suivi et blocage** des mises à jour : `rollout status`, `pause`/`resume`, `progressDeadlineSeconds`, et l'arrêt automatique d'une mise à jour ratée sans casser l'existant (4.3, validation 8).
+Le ReplicaSet maintient seulement un nombre de Pods identiques, il ne met pas à jour les Pods existants. Le Deployment ajoute la gestion des versions : il crée un nouveau ReplicaSet à chaque changement, ce qui permet les rolling updates, l'historique des révisions et les rollbacks.
 
 ### 3. Labels : comment un Service et un ReplicaSet retrouvent-ils « leurs » Pods ?
 
-Il n'y a **aucun lien direct** (ni nom ni ID) entre ces objets : tout passe par des **labels** posés sur les Pods et des **sélecteurs**, qui sont des requêtes sur ces labels, évaluées en continu.
-
-- **ReplicaSet** : `spec.selector` (`matchLabels`/`matchExpressions`) doit correspondre aux labels du `template`. Le contrôleur **compte** les Pods qui correspondent au sélecteur et en crée ou supprime pour atteindre `replicas`. Il pose aussi un `ownerReference` sur les Pods qu'il possède. Un Pod dont on retire le label sort du ReplicaSet, qui le remplace (3.2). Un Pod nu portant les bons labels peut à l'inverse être « adopté ». Le Deployment ajoute le label `pod-template-hash` pour que chaque ReplicaSet ne sélectionne que les Pods de sa version.
-- **Service** : `spec.selector` (égalité uniquement). Le contrôleur d'EndpointSlices liste les Pods qui correspondent **et qui sont Ready**, et inscrit leurs IP:port dans les EndpointSlices du Service. kube-proxy transforme ensuite ces endpoints en règles iptables. Avec un mauvais sélecteur, le Service n'a **aucun endpoint**, et les connexions sont rejetées (5.4).
-
-Les deux sont **indépendants** : un même Pod peut être sélectionné par plusieurs Services. Dans le défi, le sélecteur double `app=intranet` + `component=api` évite que le Service `api` ne capte aussi les Pods portal et files.
+Les deux utilisent un sélecteur de labels : le ReplicaSet compte les Pods qui correspondent pour en créer ou en supprimer, et le Service inscrit dans ses EndpointSlices les IP des Pods qui correspondent et qui sont Ready. Il n'y a aucun lien direct par nom, c'est pour ça qu'un Pod dont on retire le label sort à la fois du ReplicaSet et du Service.
 
 ### 4. Services : tableau comparatif ClusterIP / NodePort / LoadBalancer
 
-| | **ClusterIP** (par défaut) | **NodePort** | **LoadBalancer** |
-|---|---|---|---|
-| Accessible depuis | L'intérieur du cluster uniquement | L'extérieur : `IP_d'un_nœud:nodePort` | L'extérieur : une IP publique ou externe dédiée |
-| Adresse | IP virtuelle stable (ici `10.96.0.0/12`) + nom DNS | ClusterIP + un port **30000 à 32767** ouvert sur **tous** les nœuds | ClusterIP + NodePort + équilibreur externe |
-| Fonctionnement | Règles kube-proxy (DNAT) vers les endpoints | En plus : chaîne `KUBE-NODEPORTS` sur chaque nœud | Le cloud provider (ou MetalLB, `minikube tunnel`) crée un LB qui envoie vers les NodePorts ou les Pods |
-| Inclut | — | Un ClusterIP | Un NodePort et un ClusterIP |
-| Usage type | Communication interne (api, files, bases de données) | Tests, labs, exposition simple sans LB (portal du défi) | Exposition en production dans un cloud |
-| Limites | Pas d'accès externe | Ports hauts non standards, il faut connaître l'IP d'un nœud, pas de HA du point d'entrée, plage limitée et réservée pour tout le cluster | Nécessite une infrastructure compatible, un coût par Service, en `<pending>` sur un cluster nu |
-
-On utilise souvent un **Ingress** ou une **Gateway API** devant des ClusterIP, pour mutualiser un seul LoadBalancer entre plusieurs applications HTTP.
+ClusterIP donne une IP virtuelle accessible seulement dans le cluster, pour la communication interne, et NodePort ouvre en plus un port entre 30000 et 32767 sur tous les nœuds, ce qui est pratique pour les tests mais peu adapté à la production. LoadBalancer ajoute par-dessus un équilibreur externe avec sa propre IP, fourni par le cloud (ou MetalLB), et c'est la solution pour exposer un service en production.
 
 ### 5. Réseau : trajet d'un paquet entre un Pod client et un Pod derrière un Service ClusterIP
 
-Exemple : un Pod portal (`10.244.1.30`) fait `curl http://api`.
-
-1. **Résolution DNS** : le Pod interroge CoreDNS (`nameserver 10.96.0.10` de son `/etc/resolv.conf`). Grâce aux domaines de recherche (`intranet.svc.cluster.local`…), `api` devient `api.intranet.svc.cluster.local`, et la réponse est la **ClusterIP** `10.105.142.224`.
-2. **Émission** : le paquet `10.244.1.30 → 10.105.142.224:80` sort du conteneur par l'interface `eth0` du Pod, une paire **veth**, et arrive dans le namespace réseau du **nœud**.
-3. **Interception par kube-proxy (iptables)** : dans `PREROUTING`, la chaîne `KUBE-SERVICES` reconnaît la ClusterIP et saute vers `KUBE-SVC-…`. Celle-ci choisit un endpoint **au hasard** (règles `statistic` 1/3, 1/2, 1 pour 3 Pods), puis `KUBE-SEP-…` applique un **DNAT** : la destination devient par exemple `10.244.0.22:80`. La ClusterIP n'existe sur aucune interface, elle n'est qu'une règle de traduction.
-4. **Routage** :
-   - si le Pod cible est **sur le même nœud**, le paquet est livré directement par la veth du Pod cible ;
-   - s'il est **sur un autre nœud** (ici `10.244.0.0/24` sur `tp2`), la table de routage, remplie par le **CNI kindnet**, envoie le paquet vers l'IP de ce nœud (`192.168.58.2`). Le CNI garantit que **tous les Pods se joignent sans NAT**, avec leurs vraies IP.
-5. **Livraison** : le nœud cible transmet le paquet au Pod `10.244.0.22`, qui voit comme source l'IP réelle du client, `10.244.1.30` (le `RemoteAddr` affiché par whoami).
-6. **Retour** : la réponse `10.244.0.22 → 10.244.1.30` revient par le routage inverse. Sur le nœud client, **conntrack** applique le DNAT inverse : le client voit la réponse venir de `10.105.142.224:80`, l'adresse qu'il avait contactée.
+Le Pod client résout le nom du Service via CoreDNS et envoie le paquet vers la ClusterIP, puis les règles iptables de kube-proxy sur son nœud font un DNAT vers l'IP d'un des Pods, choisi au hasard. Le paquet est ensuite routé par le CNI jusqu'à ce Pod (sur le même nœud ou via l'autre nœud), et la réponse revient grâce à conntrack, qui annule la traduction.
 
 ### 6. Volumes : emptyDir, hostPath et PV/PVC selon leur durée de vie
 
-| Type | Durée de vie | Lié à | Survit à… | Usage |
-|---|---|---|---|---|
-| **emptyDir** | **Celle du Pod** : créé vide à son démarrage, détruit à sa suppression | Au Pod, stocké sur le nœud | Au redémarrage d'un **conteneur**, mais **pas** à la suppression ou au remplacement du Pod (7.1) | Partage entre conteneurs d'un Pod (sidecar 2.1, init container du portal), cache, fichiers temporaires |
-| **hostPath** | **Celle du nœud** (du dossier sur son disque) | Au **nœud** | À la suppression du Pod, mais **pas** à un déplacement sur un autre nœud ni à la perte du nœud (7.2) | Composants système (DaemonSets kube-proxy, CNI, logs). À éviter pour les applications |
-| **PV/PVC** | **Indépendante** des Pods : celle de la PVC, voire au-delà selon la `reclaimPolicy` (`Retain`) | Au **cluster** (stockage géré à part) | À la suppression, au remplacement et au déplacement du Pod. Avec un backend réseau, même à la perte d'un nœud (7.3, validation 5) | Données applicatives persistantes (bases de données, documents) |
-
-Ordre croissant de durée de vie : **emptyDir < hostPath < PV/PVC**.
+L'emptyDir a la durée de vie la plus courte car il disparaît avec le Pod, puis vient le hostPath, qui reste sur le nœud tant que celui-ci existe. Le PV/PVC dure le plus longtemps car il est indépendant des Pods et des nœuds, et avec Retain les données restent même après la suppression de la PVC.
 
 ### 7. Scheduling : nodeName, nodeSelector, nodeAffinity
 
-| | **nodeName** | **nodeSelector** | **nodeAffinity** |
-|---|---|---|---|
-| Principe | Désigne **un nœud par son nom** | Le nœud doit porter **tous** les labels `clé=valeur` | Expressions sur les labels, obligatoires et/ou préférentielles |
-| Scheduler | **Contourné** : le kubelet du nœud prend le Pod directement | Utilisé (filtre) | Utilisé (filtre et score) |
-| Avantages | Simple, déterministe, fonctionne sans scheduler (débogage, scheduler personnalisé) | Simple et lisible. Cible une **caractéristique** du nœud, pas une machine | Très expressif : `In`, `NotIn`, `Exists`, `Gt`/`Lt`, OU entre termes, **préférences pondérées** |
-| Limites | Aucune vérification : nœud inexistant ⇒ `Pending` à vie **sans message** (8.1), pas de contrôle des ressources ni des taints, pas de replanification, couplage en dur à un nom | Égalité stricte et ET uniquement, **toujours bloquant** : `Pending` si aucun nœud ne correspond (8.2) | Plus verbeux. La partie `required` peut aussi bloquer. `IgnoredDuringExecution` : un changement de label n'évince pas les Pods déjà placés (8.3) |
-
-Dans tous les cas, ces règles **attirent** un Pod vers des nœuds. Pour **repousser** les Pods d'un nœud, on utilise les **taints et tolerations**. Pour placer des Pods les uns par rapport aux autres, on utilise `podAffinity`/`podAntiAffinity` et `topologySpreadConstraints`.
+nodeName est simple mais contourne le scheduler, donc il n'y a aucune vérification ni replanification, et nodeSelector est simple et lisible mais ne fait que de l'égalité obligatoire. nodeAffinity est le plus complet, avec des opérateurs et des préférences, mais il est plus verbeux et ne s'applique qu'au moment du scheduling.
 
 ### 8. Architecture : du manifest de Deployment jusqu'au démarrage du conteneur
 
-1. **`kubectl apply -f deploy.yaml`** : kubectl lit le kubeconfig, convertit le YAML en JSON et envoie une requête HTTPS (`POST` ou `PATCH`, *server-side apply*) à l'**API server**.
-2. **API server** : **authentification** (certificat client), **autorisation** (RBAC), **contrôleurs d'admission** (valeurs par défaut, quotas, Pod Security…), **validation** du schéma, puis **écriture dans etcd**. C'est le seul composant qui parle à etcd.
-3. **Controller manager, contrôleur Deployment** : il surveille (*watch*) les Deployments, voit le nouvel objet et crée un **ReplicaSet** (avec le label `pod-template-hash`).
-4. **Controller manager, contrôleur ReplicaSet** : il voit le ReplicaSet, compte 0 Pod pour N voulus, et crée **N objets Pod** via l'API server. Ces Pods n'ont pas encore de `nodeName`, ils sont `Pending`.
-5. **kube-scheduler** : il surveille les Pods sans nœud. Il **filtre** les nœuds (ressources demandées, nodeSelector/affinity, taints, volumes…), **note** ceux qui restent (préférences, équilibrage) et écrit le choix via un *binding* : `spec.nodeName` est rempli (événement `Scheduled`).
-6. **kubelet du nœud choisi** : il surveille les Pods qui lui sont attribués, et pour chacun :
-   - prépare les **volumes** (emptyDir, montage du PV…) ;
-   - demande au **runtime** (containerd, via la CRI) de créer la **sandbox** du Pod (conteneur `pause`, namespaces réseau et IPC) ;
-   - appelle le **plugin CNI** (kindnet), qui crée la paire veth et attribue l'**IP du Pod** dans le podCIDR du nœud ;
-   - fait **tirer l'image** si nécessaire (`Pulled`) ;
-   - lance les **init containers** un par un, chacun devant se terminer avec succès ;
-   - lance enfin les **conteneurs** principaux (`Created`, `Started`).
-7. **Suivi** : le kubelet exécute les **sondes** et remonte le statut (`Running`, `Ready`) à l'API server. Quand le Pod est Ready, le contrôleur d'EndpointSlices l'ajoute aux Services qui le sélectionnent, et **kube-proxy** met à jour les règles iptables sur tous les nœuds. Le Pod reçoit alors du trafic.
-
-Chaque composant ne fait que **surveiller l'API server et réconcilier** son morceau d'état : c'est le modèle déclaratif et les boucles de contrôle de Kubernetes.
+kubectl envoie le manifest à l'API server, qui l'authentifie, le valide et l'enregistre dans etcd, puis le contrôleur Deployment crée un ReplicaSet et le contrôleur ReplicaSet crée les Pods. Le scheduler choisit un nœud pour chaque Pod, et le kubelet de ce nœud fait donner une IP au Pod par le CNI, puis demande à containerd de télécharger l'image et de démarrer les conteneurs.
 
 ---
 
